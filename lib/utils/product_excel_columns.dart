@@ -27,6 +27,10 @@ const List<Map<String, String>> kProductExcelColumns = [
 /// regardless of which display columns were selected for export.
 const String kProductIdColumnLabel = 'Product ID (do not edit)';
 
+/// Read on import for new products only (rows with no Product ID), so the
+/// template can set where a product sits within its category.
+const String kSubcategoryColumnLabel = 'Subcategory';
+
 /// Columns safe to write back to Firestore from an imported sheet. Deliberately
 /// excludes 'margin' and 'minSalePrice' (derived/advisory, not stored fields
 /// the rest of the app treats as authoritative) and 'totalSold'/'saleCount'

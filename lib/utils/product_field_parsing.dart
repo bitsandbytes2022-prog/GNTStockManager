@@ -90,3 +90,102 @@ Product mergeProductFields(Product original, Map<String, dynamic> fields) {
     salesFrequency: original.salesFrequency,
   );
 }
+
+/// Name + size folded for duplicate checks: "END CAP" / "End  Cap" and
+/// "4 Inch" / "4 inch" count as the same product.
+String productIdentityKey(String name, String size) {
+  String fold(String s) => s.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+  return '${fold(name)}|${fold(size)}';
+}
+
+/// Result of turning one sheet row into a brand-new product: either the
+/// product or why the row can't become one.
+class NewProductParse {
+  final Product? product;
+  final String? error;
+  const NewProductParse.ok(Product this.product) : error = null;
+  const NewProductParse.error(String this.error) : product = null;
+}
+
+/// Builds a new product from a sheet row's raw text, keyed like
+/// [kImportableProductKeys] plus 'subcategory'. Name, Purchase Price and
+/// Sale Price are needed; Category falls back to "Uncategorized", Stock to
+/// 0, and the rest are optional. Margins are worked out from the prices,
+/// the way the product form shows them.
+NewProductParse parseNewProduct(Map<String, String> raw, {DateTime? now}) {
+  String text(String key) => (raw[key] ?? '').trim();
+
+  final name = text('name');
+  if (name.isEmpty) return const NewProductParse.error('Product Name is empty');
+
+  final purchaseRaw = text('purchasePrice');
+  final saleRaw = text('salePrice');
+  if (purchaseRaw.isEmpty || saleRaw.isEmpty) {
+    return const NewProductParse.error(
+        'A new product needs both Purchase Price and Sale Price');
+  }
+  final purchase = parseRequiredDouble(purchaseRaw);
+  if (purchase == null || purchase < 0) {
+    return NewProductParse.error('Invalid Purchase Price: "$purchaseRaw"');
+  }
+  final sale = parseRequiredDouble(saleRaw);
+  if (sale == null || sale < 0) {
+    return NewProductParse.error('Invalid Sale Price: "$saleRaw"');
+  }
+
+  double? wholesale;
+  final wholesaleRaw = text('wholesalePrice');
+  if (wholesaleRaw.isNotEmpty) {
+    wholesale = parseRequiredDouble(wholesaleRaw);
+    if (wholesale == null || wholesale < 0) {
+      return NewProductParse.error('Invalid Wholesale Price: "$wholesaleRaw"');
+    }
+  }
+
+  var stock = 0.0;
+  final stockRaw = text('stock');
+  if (stockRaw.isNotEmpty) {
+    final v = parseStock(stockRaw);
+    if (v == null) return NewProductParse.error('Invalid Stock: "$stockRaw"');
+    stock = v;
+  }
+
+  final percents = <String, double?>{};
+  for (final key in const ['gst', 'discountReceived', 'sellingDiscount']) {
+    final parsed = parseOptionalPercent(text(key));
+    if (!parsed.ok) {
+      final label = switch (key) {
+        'gst' => 'GST',
+        'discountReceived' => 'Discount Received',
+        _ => 'Selling Discount',
+      };
+      return NewProductParse.error('Invalid $label: "${text(key)}"');
+    }
+    percents[key] = parsed.value;
+  }
+
+  double? markup(double? price) => price != null && purchase > 0
+      ? double.parse(((price - purchase) / purchase * 100).toStringAsFixed(2))
+      : null;
+
+  final category = text('category');
+  final subcategory = text('subcategory');
+  return NewProductParse.ok(Product(
+    id: '',
+    name: name,
+    size: text('size'),
+    purchasePrice: purchase,
+    salePrice: sale,
+    stock: stock,
+    imageBase64: null,
+    createdAt: now ?? DateTime.now(),
+    category: category.isEmpty ? 'Uncategorized' : category,
+    subcategory: subcategory.isEmpty ? null : subcategory,
+    gst: percents['gst'],
+    discountReceived: percents['discountReceived'],
+    sellingDiscount: percents['sellingDiscount'],
+    margin: markup(sale),
+    wholesalePrice: wholesale,
+    wholesaleMargin: markup(wholesale),
+  ));
+}

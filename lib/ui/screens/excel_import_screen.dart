@@ -4,14 +4,20 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:excel/excel.dart' hide Border;
 import 'package:file_picker/file_picker.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../../models/product_model.dart';
 import '../../services/firebase_service.dart';
 import '../../utils/product_excel_columns.dart';
 import '../../utils/product_field_parsing.dart';
 import '../../utils/quantity.dart';
+import 'excel_export_web_stub.dart'
+    if (dart.library.html) 'excel_export_web_helper.dart';
 
-enum _RowStatus { changed, unchanged, notFound, error }
+// newProduct: a row with no Product ID, to be added. duplicate: such a row
+// whose name + size already exists (or repeats an earlier row) — shown, but
+// left unticked so it isn't added twice by accident.
+enum _RowStatus { changed, newProduct, duplicate, unchanged, notFound, error }
 
 class _FieldDiff {
   final String key;
@@ -76,6 +82,18 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
       _rows.where((r) => r.status == _RowStatus.notFound).toList();
   List<_ImportRow> get _errorRows =>
       _rows.where((r) => r.status == _RowStatus.error).toList();
+  List<_ImportRow> get _newRows =>
+      _rows.where((r) => r.status == _RowStatus.newProduct).toList();
+  List<_ImportRow> get _duplicateRows =>
+      _rows.where((r) => r.status == _RowStatus.duplicate).toList();
+
+  /// Rows that can be ticked and applied: updates and new products
+  /// (duplicates too, if they really are meant as separate products).
+  static bool _selectable(_ImportRow r) =>
+      r.status == _RowStatus.changed ||
+      r.status == _RowStatus.newProduct ||
+      r.status == _RowStatus.duplicate;
+  List<_ImportRow> get _selectableRows => _rows.where(_selectable).toList();
 
   // ── file selection & parsing ──────────────────────────────────────────
 
@@ -110,7 +128,9 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
       setState(() {
         _rows = parsed;
         _selectedRowNumbers = parsed
-            .where((r) => r.status == _RowStatus.changed)
+            .where((r) =>
+                r.status == _RowStatus.changed ||
+                r.status == _RowStatus.newProduct)
             .map((r) => r.rowNumber)
             .toSet();
       });
@@ -140,6 +160,7 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
     final header = rows[0];
     final colKeyByIndex = <int, String>{};
     int? idColIndex;
+    int? subcategoryCol; // only read for new products
     for (int c = 0; c < header.length; c++) {
       final text = cellText(header, c);
       if (text.isEmpty) continue;
@@ -147,6 +168,10 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
       if (lower == kProductIdColumnLabel.toLowerCase() ||
           lower.startsWith('product id')) {
         idColIndex = c;
+        continue;
+      }
+      if (lower == kSubcategoryColumnLabel.toLowerCase()) {
+        subcategoryCol = c;
         continue;
       }
       for (final col in kProductExcelColumns) {
@@ -157,24 +182,29 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
       }
     }
 
-    if (idColIndex == null) {
-      throw Exception(
-        'This sheet is missing the "$kProductIdColumnLabel" column, so '
-        'edits can\'t be matched back to products. Export a fresh copy '
-        'from this app (with "Group by Size" off) and edit that file '
-        'instead of a brand-new sheet.',
-      );
-    }
-    final resolvedIdCol = idColIndex;
+    // Without a Product ID column every row is a new product (e.g. the
+    // blank template), so the name column has to be there.
+    final resolvedIdCol = idColIndex ?? -1;
 
     if (colKeyByIndex.isEmpty) {
       throw Exception(
-        'No recognizable product columns were found in the header row.',
+        'No recognizable product columns were found in the header row. '
+        'Use the template (or an export) so the column names match.',
+      );
+    }
+    if (idColIndex == null && !colKeyByIndex.containsValue('name')) {
+      throw Exception(
+        'This sheet has no "Product Name" column (and no '
+        '"$kProductIdColumnLabel" column to match existing products).',
       );
     }
 
     final products = await _firebaseService.getCachedProducts();
     final byId = {for (final p in products) p.id: p};
+    final existingKeys = {
+      for (final p in products) productIdentityKey(p.name, p.size),
+    };
+    final keysInFile = <String>{};
 
     final parsedRows = <_ImportRow>[];
     for (int r = 1; r < rows.length; r++) {
@@ -183,14 +213,44 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
       final anyContent = id.isNotEmpty ||
           colKeyByIndex.keys.any((c) => cellText(row, c).isNotEmpty);
       if (!anyContent) continue; // trailing blank row
+      // The summary line an export ends with isn't a product.
+      if (cellText(row, 0).startsWith('Total Products:')) continue;
 
       final rowNumber = r + 1;
 
+      // No Product ID: a product to add.
       if (id.isEmpty) {
+        final raw = <String, String>{
+          for (final e in colKeyByIndex.entries) e.value: cellText(row, e.key),
+          if (subcategoryCol != null)
+            'subcategory': cellText(row, subcategoryCol),
+        };
+        final parsed = parseNewProduct(raw);
+        final product = parsed.product;
+        if (product == null) {
+          parsedRows.add(_ImportRow(
+            rowNumber: rowNumber,
+            status: _RowStatus.error,
+            message: '${parsed.error} — row skipped',
+          ));
+          continue;
+        }
+        final key = productIdentityKey(product.name, product.size);
+        final String? duplicateOf = existingKeys.contains(key)
+            ? 'Already in your products'
+            : keysInFile.contains(key)
+                ? 'Same name and size as an earlier row'
+                : null;
+        keysInFile.add(key);
         parsedRows.add(_ImportRow(
           rowNumber: rowNumber,
-          status: _RowStatus.error,
-          message: 'Missing Product ID — row skipped',
+          merged: product,
+          status: duplicateOf != null
+              ? _RowStatus.duplicate
+              : _RowStatus.newProduct,
+          message: duplicateOf != null
+              ? '$duplicateOf — tick it only if it really is a separate product'
+              : null,
         ));
         continue;
       }
@@ -330,20 +390,32 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
 
   // ── apply ──────────────────────────────────────────────────────────────
 
+  static String _plural(int n, String word) => '$n $word${n == 1 ? '' : 's'}';
+
+  /// "Add 12 products & update 3" — what the apply button will do.
+  String _applySummary(int adds, int updates) => [
+        if (adds > 0) 'add ${_plural(adds, 'product')}',
+        if (updates > 0) 'update ${_plural(updates, 'product')}',
+      ].join(' & ');
+
   Future<void> _applyChanges() async {
-    final toApply = _changedRows
+    final toApply = _selectableRows
         .where((r) => _selectedRowNumbers.contains(r.rowNumber))
         .toList();
     if (toApply.isEmpty) return;
+    final toUpdate =
+        toApply.where((r) => r.status == _RowStatus.changed).toList();
+    final toAdd =
+        toApply.where((r) => r.status != _RowStatus.changed).toList();
+    final summary = _applySummary(toAdd.length, toUpdate.length);
 
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Apply bulk update?'),
+        title: const Text('Apply import?'),
         content: Text(
-          'This will update ${toApply.length} product${toApply.length == 1 ? '' : 's'} '
-          'in your inventory right away. Make sure you\'ve reviewed the '
-          'changes below.',
+          'This will $summary in your inventory right away. Make sure '
+          'you\'ve reviewed the rows below.',
         ),
         actions: [
           TextButton(
@@ -352,7 +424,7 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: Text('Apply ${toApply.length} update${toApply.length == 1 ? '' : 's'}'),
+            child: const Text('Apply'),
           ),
         ],
       ),
@@ -361,19 +433,27 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
 
     setState(() => _isApplying = true);
     try {
-      final updated = toApply.map((r) => r.merged!).toList();
       const chunkSize = 400; // stay well under Firestore's 500-write batch cap
+      final updated = toUpdate.map((r) => r.merged!).toList();
       for (int i = 0; i < updated.length; i += chunkSize) {
         final end = (i + chunkSize).clamp(0, updated.length);
         await _firebaseService.batchUpdateProducts(updated.sublist(i, end));
       }
+      final added = toAdd.map((r) => r.merged!).toList();
+      for (int i = 0; i < added.length; i += chunkSize) {
+        final end = (i + chunkSize).clamp(0, added.length);
+        await _firebaseService.batchAddProducts(added.sublist(i, end));
+      }
       _firebaseService.invalidateCache();
 
       if (mounted) {
+        final done = [
+          if (added.isNotEmpty) 'Added ${_plural(added.length, 'product')}',
+          if (updated.isNotEmpty) 'updated ${_plural(updated.length, 'product')}',
+        ].join(', ');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-                'Updated ${updated.length} product${updated.length == 1 ? '' : 's'}'),
+            content: Text(done[0].toUpperCase() + done.substring(1)),
             backgroundColor: Colors.green,
           ),
         );
@@ -400,16 +480,124 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
     });
   }
 
+  /// Ticks every update and new product (not duplicates), or clears all.
   void _toggleSelectAllChanged() {
+    final usual = _rows
+        .where((r) =>
+            r.status == _RowStatus.changed ||
+            r.status == _RowStatus.newProduct)
+        .map((r) => r.rowNumber);
     setState(() {
-      final allSelected = _changedRows.isNotEmpty &&
-          _changedRows.every((r) => _selectedRowNumbers.contains(r.rowNumber));
+      final allSelected =
+          usual.isNotEmpty && usual.every(_selectedRowNumbers.contains);
       if (allSelected) {
-        _selectedRowNumbers.removeAll(_changedRows.map((r) => r.rowNumber));
+        _selectedRowNumbers.clear();
       } else {
-        _selectedRowNumbers.addAll(_changedRows.map((r) => r.rowNumber));
+        _selectedRowNumbers.addAll(usual);
       }
     });
+  }
+
+  // ── template ───────────────────────────────────────────────────────────
+
+  /// Columns of the blank template for adding products.
+  static const List<String> _templateKeys = [
+    'name',
+    'size',
+    'category',
+    'purchasePrice',
+    'salePrice',
+    'wholesalePrice',
+    'stock',
+    'gst',
+  ];
+
+  Future<void> _downloadTemplate() async {
+    try {
+      final excel = Excel.createExcel();
+      final sheet = excel['Products'];
+      final help = excel['How to fill'];
+      if (excel.sheets.containsKey('Sheet1')) excel.delete('Sheet1');
+
+      final headerStyle = CellStyle(
+        bold: true,
+        backgroundColorHex: ExcelColor.fromHexString('#1565C0'),
+        fontColorHex: ExcelColor.fromHexString('#FFFFFF'),
+      );
+      final headers = [
+        for (final k in _templateKeys.take(3)) _labelFor(k),
+        kSubcategoryColumnLabel,
+        for (final k in _templateKeys.skip(3)) _labelFor(k),
+      ];
+      for (var c = 0; c < headers.length; c++) {
+        final cell =
+            sheet.cell(CellIndex.indexByColumnRow(columnIndex: c, rowIndex: 0));
+        cell.value = TextCellValue(headers[c]);
+        cell.cellStyle = headerStyle;
+        sheet.setColumnWidth(c, c == 0 ? 32 : 16);
+      }
+
+      // The example lives on its own sheet so it's never imported.
+      final example = [
+        'End Cap', '4 Inch', 'Sanitary', 'PVC', '45', '70', '55', '20', '18',
+      ];
+      final notes = [
+        'Fill one row per product on the "Products" sheet, then import it.',
+        'Needed: Product Name, Purchase Price, Sale Price.',
+        'Optional: Size, Category (blank = Uncategorized), Subcategory, '
+            'Wholesale Price, Stock (blank = 0), GST %.',
+        'Each size is its own row (End Cap 3 Inch, End Cap 4 Inch...).',
+        'A row with the same name and size as an existing product is '
+            'flagged and not added unless you tick it.',
+      ];
+      for (var c = 0; c < headers.length; c++) {
+        help.cell(CellIndex.indexByColumnRow(columnIndex: c, rowIndex: 0))
+          ..value = TextCellValue(headers[c])
+          ..cellStyle = headerStyle;
+        help
+            .cell(CellIndex.indexByColumnRow(columnIndex: c, rowIndex: 1))
+            .value = TextCellValue(example[c]);
+      }
+      for (var i = 0; i < notes.length; i++) {
+        help
+            .cell(CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: 3 + i))
+            .value = TextCellValue(notes[i]);
+      }
+
+      final bytes = excel.encode();
+      if (bytes == null) throw Exception('Failed to build the template');
+      const fileName = 'new_products_template.xlsx';
+      if (kIsWeb) {
+        downloadExcelOnWeb(bytes, fileName);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Template downloaded')),
+          );
+        }
+        return;
+      }
+      Directory dir;
+      if (Platform.isAndroid &&
+          await Directory('/storage/emulated/0/Download').exists()) {
+        dir = Directory('/storage/emulated/0/Download');
+      } else {
+        dir = await getApplicationDocumentsDirectory();
+      }
+      final path = '${dir.path}/$fileName';
+      await File(path).writeAsBytes(bytes);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Template saved to $path')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save template: $e'),
+              backgroundColor: Colors.red),
+        );
+      }
+    }
   }
 
   // ── UI ─────────────────────────────────────────────────────────────────
@@ -439,7 +627,7 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
             Icon(Icons.upload_file_outlined, size: 64, color: Colors.blue.shade300),
             const SizedBox(height: 16),
             const Text(
-              'Bulk-edit your products in Excel',
+              'Add or edit products in bulk with Excel',
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
               textAlign: TextAlign.center,
             ),
@@ -461,6 +649,39 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
                   _StepLine(number: '3', text: 'Download it back as .xlsx and pick it below'),
                   SizedBox(height: 8),
                   _StepLine(number: '4', text: "Don't touch the \"Product ID\" column — that's what matches each row back to a product"),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.green.shade50,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.green.shade100),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Adding new products',
+                      style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: Colors.green.shade900)),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Download the template, fill one row per product (name, '
+                    'size, category, purchase & sale price, stock…) and pick '
+                    'it below. Rows without a Product ID — in the template or '
+                    'added at the bottom of an export — become new products.',
+                    style:
+                        TextStyle(fontSize: 12, color: Colors.green.shade900),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: _downloadTemplate,
+                    icon: const Icon(Icons.download_rounded, size: 18),
+                    label: const Text('Download template'),
+                  ),
                 ],
               ),
             ),
@@ -508,11 +729,16 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
   }
 
   Widget _buildReview() {
-    final allChangedSelected = _changedRows.isNotEmpty &&
-        _changedRows.every((r) => _selectedRowNumbers.contains(r.rowNumber));
-    final selectedCount = _changedRows
-        .where((r) => _selectedRowNumbers.contains(r.rowNumber))
-        .length;
+    final usual = _rows.where((r) =>
+        r.status == _RowStatus.changed || r.status == _RowStatus.newProduct);
+    final allChangedSelected = usual.isNotEmpty &&
+        usual.every((r) => _selectedRowNumbers.contains(r.rowNumber));
+    final selected = _selectableRows
+        .where((r) => _selectedRowNumbers.contains(r.rowNumber));
+    final selectedCount = selected.length;
+    final selectedUpdates =
+        selected.where((r) => r.status == _RowStatus.changed).length;
+    final selectedAdds = selectedCount - selectedUpdates;
 
     return Column(
       children: [
@@ -543,6 +769,16 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
+                  if (_newRows.isNotEmpty)
+                    _CountChip(
+                        label: '${_newRows.length} new',
+                        color: Colors.green,
+                        icon: Icons.add_circle_outline),
+                  if (_duplicateRows.isNotEmpty)
+                    _CountChip(
+                        label: '${_plural(_duplicateRows.length, 'possible duplicate')}',
+                        color: Colors.amber,
+                        icon: Icons.copy_all_outlined),
                   _CountChip(
                       label: '${_changedRows.length} changed',
                       color: Colors.blue,
@@ -566,7 +802,7 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
             ],
           ),
         ),
-        if (_changedRows.isNotEmpty)
+        if (_selectableRows.isNotEmpty)
           Container(
             width: double.infinity,
             color: Colors.blue.shade50,
@@ -577,7 +813,8 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
                   value: allChangedSelected,
                   onChanged: (_) => _toggleSelectAllChanged(),
                 ),
-                const Text('Select all changed', style: TextStyle(fontSize: 13)),
+                const Text('Select all new & changed',
+                    style: TextStyle(fontSize: 13)),
                 const Spacer(),
                 Text('$selectedCount selected',
                     style: TextStyle(fontSize: 12, color: Colors.grey[600])),
@@ -615,8 +852,11 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
               label: Text(_isApplying
                   ? 'Applying...'
                   : selectedCount == 0
-                      ? 'Select changes to apply'
-                      : 'Apply $selectedCount update${selectedCount == 1 ? '' : 's'}'),
+                      ? 'Select rows to apply'
+                      : () {
+                          final s = _applySummary(selectedAdds, selectedUpdates);
+                          return s[0].toUpperCase() + s.substring(1);
+                        }()),
               style: FilledButton.styleFrom(
                 minimumSize: const Size.fromHeight(48),
               ),
@@ -632,6 +872,12 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
     switch (row.status) {
       case _RowStatus.changed:
         accent = Colors.blue;
+        break;
+      case _RowStatus.newProduct:
+        accent = Colors.green;
+        break;
+      case _RowStatus.duplicate:
+        accent = Colors.amber.shade800;
         break;
       case _RowStatus.unchanged:
         accent = Colors.grey;
@@ -656,7 +902,7 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (row.status == _RowStatus.changed)
+            if (_selectable(row))
               Checkbox(
                 value: _selectedRowNumbers.contains(row.rowNumber),
                 onChanged: (v) => _toggleRow(row.rowNumber, v),
@@ -697,6 +943,14 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
                     const SizedBox(height: 4),
                     Text(row.message!, style: TextStyle(fontSize: 12, color: accent)),
                   ],
+                  if (row.status == _RowStatus.newProduct ||
+                      row.status == _RowStatus.duplicate) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      _newProductSummary(row.merged!),
+                      style: TextStyle(fontSize: 11, color: Colors.grey[700]),
+                    ),
+                  ],
                   if (row.diffs.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Wrap(
@@ -726,6 +980,16 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
     );
   }
 }
+
+String _newProductSummary(Product p) => [
+      p.subcategory == null ? p.category : '${p.category} › ${p.subcategory}',
+      'Buy ₹${p.purchasePrice.toStringAsFixed(2)}',
+      'Sell ₹${p.salePrice.toStringAsFixed(2)}',
+      if (p.wholesalePrice != null)
+        'Wholesale ₹${p.wholesalePrice!.toStringAsFixed(2)}',
+      'Stock ${formatQty(p.stock)}',
+      if (p.gst != null) 'GST ${p.gst!.toStringAsFixed(0)}%',
+    ].join(' · ');
 
 class _StepLine extends StatelessWidget {
   final String number;

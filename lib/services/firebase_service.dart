@@ -232,6 +232,19 @@ class FirebaseService {
   // ==========================================
   // BATCH OPERATIONS - Reduce write calls
   // ==========================================
+  /// Adds many new products in one write (keep it under ~400 per call —
+  /// Firestore batches cap at 500 writes). Each gets a fresh id.
+  Future<void> batchAddProducts(List<Product> products) async {
+    final batch = _firestore.batch();
+    for (final product in products) {
+      final docRef = _firestore.collection(_productsCollection).doc();
+      batch.set(docRef, product.copyWith(id: docRef.id).toMap());
+    }
+    await batch.commit();
+    debugPrint('✅ Batch add: ${products.length} products');
+    invalidateCache();
+  }
+
   Future<void> batchUpdateProducts(List<Product> products) async {
     final batch = _firestore.batch();
 
