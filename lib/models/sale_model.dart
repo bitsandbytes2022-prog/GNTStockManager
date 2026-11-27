@@ -341,6 +341,10 @@ class Sale {
   bool get isFullyPaid => amountDue <= 0.001;
   bool get isCredit => paymentMethod == PaymentMethod.credit;
 
+  /// A sale to a shopkeeper: at wholesale rates, or put on a shopkeeper's
+  /// ledger. Everything else is a retail sale to an ordinary customer.
+  bool get isShopkeeperSale => isWholesale || partyId != null;
+
   Map<String, dynamic> toFirestore() => {
     'invoiceNumber': invoiceNumber,
     'items': items.map((item) => item.toMap()).toList(),

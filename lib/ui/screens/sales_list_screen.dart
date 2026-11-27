@@ -1344,7 +1344,8 @@ class _SalesListScreenState extends State<SalesListScreen> {
     try {
       final sales =
           await _salesService.getSalesInRange(startDate: start, endDate: end);
-      monthSales = sales.where((s) => !s.isMock).toList();
+      monthSales =
+          sales.where((s) => !s.isMock && config.which.includes(s)).toList();
     } catch (e) {
       if (mounted) {
         Navigator.pop(context); // dismiss loader
@@ -1365,7 +1366,9 @@ class _SalesListScreenState extends State<SalesListScreen> {
     if (monthSales.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('No sales recorded for $monthLabel'),
+          content: Text(config.which == _BillBookSales.all
+              ? 'No sales recorded for $monthLabel'
+              : 'No ${config.which.pdfLabel.toLowerCase()} for $monthLabel'),
           behavior: SnackBarBehavior.floating,
         ),
       );
@@ -1377,7 +1380,8 @@ class _SalesListScreenState extends State<SalesListScreen> {
       final offsetMm = await SettingsService().getThermalOffsetMm();
       final pageLengthMm = await SettingsService().getThermalPageLengthMm();
       await Printing.layoutPdf(
-        name: 'Bill Book ${DateFormat('MMM yyyy').format(start)}',
+        name: 'Bill Book ${DateFormat('MMM yyyy').format(start)}'
+            '${config.which == _BillBookSales.all ? '' : ' ${config.which.pdfLabel}'}',
         format: thermalSize != null
             ? thermalPageFormat(thermalSize,
                 offsetMm: offsetMm, pageLengthMm: pageLengthMm)
@@ -1396,6 +1400,9 @@ class _SalesListScreenState extends State<SalesListScreen> {
             combine: config.combine,
             maxItemsPerBill: config.maxItemsPerBill,
             separateBuyers: config.separateBuyers,
+            salesLabel: config.which == _BillBookSales.all
+                ? null
+                : config.which.pdfLabel,
           );
           return doc.save();
         },
@@ -3323,10 +3330,33 @@ class _SaleDetailsDialogState extends State<_SaleDetailsDialog> {
     );
   }
 }
+/// Which sales go into the monthly bill book. Shopkeepers usually get
+/// their GST bill at the time of sale, so their sales can be left out of
+/// (or printed apart from) the book made up for everyone else.
+enum _BillBookSales {
+  all('All sales', 'All'),
+  retail('Retail only', 'Retail sales'),
+  wholesale('Shopkeeper / wholesale only', 'Shopkeeper sales');
+
+  final String label;
+
+  /// Shown after the month in the PDF's titles.
+  final String pdfLabel;
+
+  const _BillBookSales(this.label, this.pdfLabel);
+
+  bool includes(Sale sale) => switch (this) {
+        _BillBookSales.all => true,
+        _BillBookSales.retail => !sale.isShopkeeperSale,
+        _BillBookSales.wholesale => sale.isShopkeeperSale,
+      };
+}
+
 /// Result of [_MonthlyBillBookDialog]: which month to export and how to show
 /// tax on it.
 class _BillBookConfig {
   final DateTime month; // first day of the chosen month
+  final _BillBookSales which;
   final bool showGst;
   final double gstRate;
   final bool combine;
@@ -3338,6 +3368,7 @@ class _BillBookConfig {
 
   const _BillBookConfig({
     required this.month,
+    required this.which,
     required this.showGst,
     required this.gstRate,
     required this.combine,
@@ -3357,6 +3388,7 @@ class _MonthlyBillBookDialog extends StatefulWidget {
 
 class _MonthlyBillBookDialogState extends State<_MonthlyBillBookDialog> {
   late DateTime _month;
+  _BillBookSales _which = _BillBookSales.all;
   bool _showGst = true;
   final TextEditingController _rateController =
       TextEditingController(text: '18');
@@ -3418,6 +3450,24 @@ class _MonthlyBillBookDialogState extends State<_MonthlyBillBookDialog> {
             ],
             onChanged: (value) {
               if (value != null) setState(() => _month = value);
+            },
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<_BillBookSales>(
+            initialValue: _which,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: 'Which sales',
+              helperText: 'Shopkeeper sales = wholesale or on a ledger',
+              border:
+                  OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            items: [
+              for (final w in _BillBookSales.values)
+                DropdownMenuItem(value: w, child: Text(w.label)),
+            ],
+            onChanged: (value) {
+              if (value != null) setState(() => _which = value);
             },
           ),
           const SizedBox(height: 12),
@@ -3542,6 +3592,7 @@ class _MonthlyBillBookDialogState extends State<_MonthlyBillBookDialog> {
               context,
               _BillBookConfig(
                 month: _month,
+                which: _which,
                 showGst: _showGst,
                 gstRate: double.tryParse(_rateController.text.trim()) ?? 18,
                 combine: _combine,

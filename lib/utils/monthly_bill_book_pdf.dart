@@ -52,6 +52,9 @@ Future<pw.Document> buildMonthlyBillBookPdf({
   ThermalRollSize? thermalSize,
   double thermalOffsetMm = 0,
   double thermalPageLengthMm = thermalPageLengthDefaultMm,
+  // Which sales the book holds when it isn't all of them ("Retail sales"),
+  // shown after the month in its titles.
+  String? salesLabel,
 }) async {
   final pdf = pw.Document(
     theme: pw.ThemeData.withFont(fontFallback: await loadUnicodeFallbackFonts()),
@@ -85,7 +88,8 @@ Future<pw.Document> buildMonthlyBillBookPdf({
       ? halfRate.toStringAsFixed(0)
       : halfRate.toStringAsFixed(1);
 
-  final monthLabel = DateFormat('MMMM yyyy').format(month);
+  final monthLabel = DateFormat('MMMM yyyy').format(month) +
+      (salesLabel != null ? ' ($salesLabel)' : '');
   final grandTotal = ordered.fold<double>(0, (s, x) => s + x.totalAmount);
   final grandTaxable =
       breakups.values.fold<double>(0, (s, g) => s + (g?.taxable ?? 0));
