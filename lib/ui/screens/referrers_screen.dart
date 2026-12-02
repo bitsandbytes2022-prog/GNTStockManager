@@ -594,8 +594,8 @@ class _InvoiceRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final incentive = sale.referrerIncentive ?? 0;
-    // A credit bill still owing money can't carry an incentive yet — the
-    // worker gets paid once the customer pays.
+    // A credit bill still owing money is flagged, but can carry an
+    // incentive like any other sale.
     final onCredit = !sale.isFullyPaid;
     final statusColor = onCredit ? AppColors.stockOut : AppColors.green;
 
@@ -682,9 +682,7 @@ class _InvoiceRow extends StatelessWidget {
                   child: Text(
                     incentive > 0
                         ? 'Incentive paid ${formatLedgerAmount(incentive)}'
-                        : onCredit
-                            ? 'Incentive can be added once this bill is paid'
-                            : 'No incentive paid',
+                        : 'No incentive paid',
                     style: TextStyle(
                       fontSize: 12,
                       color: incentive > 0
@@ -695,14 +693,13 @@ class _InvoiceRow extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (!onCredit)
-                  TextButton(
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    onPressed: () => _editIncentive(context),
-                    child: Text(incentive > 0 ? 'Edit' : 'Add incentive'),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
                   ),
+                  onPressed: () => _editIncentive(context),
+                  child: Text(incentive > 0 ? 'Edit' : 'Add incentive'),
+                ),
               ],
             ),
           ],

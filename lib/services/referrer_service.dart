@@ -150,14 +150,9 @@ class ReferrerService {
   }
 
   /// Records the incentive paid on [sale] after the fact (0 removes it).
-  /// Refused while the bill is still on credit with money due.
+  /// Credit bills can carry one too, whether or not they're paid yet.
   Future<void> setIncentive(Sale sale, double amount) async {
     final ref = _firestore.collection(_salesCollection).doc(sale.id);
-    final current = Sale.fromFirestore(await ref.get());
-    if (amount > 0 && !current.isFullyPaid) {
-      throw Exception(
-          'Invoice #${current.invoiceNumber} is still on credit. Add the incentive once it is paid.');
-    }
     await ref.update({'referrerIncentive': amount > 0 ? amount : null});
   }
 

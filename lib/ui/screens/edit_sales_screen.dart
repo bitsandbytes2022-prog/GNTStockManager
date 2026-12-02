@@ -127,12 +127,6 @@ class _EditSaleScreenState extends State<EditSaleScreen>
   final TextEditingController _amountPaidController = TextEditingController();
   final TextEditingController _incentiveController = TextEditingController();
 
-  /// A credit bill still owing money: no plumber/painter incentive yet.
-  bool get _hasAmountDue {
-    if (_paymentMethod != 'Credit') return false;
-    final paid = double.tryParse(_amountPaidController.text) ?? 0;
-    return paid + 0.001 < _totalAmount;
-  }
 
   /// The plumber/painter credited with this sale, if any.
   String? _referrerId;
@@ -1726,7 +1720,6 @@ class _EditSaleScreenState extends State<EditSaleScreen>
         ReferrerSelector(
           name: _referrerName,
           incentiveController: _incentiveController,
-          allowIncentive: !_hasAmountDue,
           onTap: () async {
             final referrer = await showReferrerPicker(context);
             if (referrer == null || !mounted) return;
@@ -2415,9 +2408,8 @@ class _EditSaleScreenState extends State<EditSaleScreen>
         partyId: widget.sale.partyId,
         referrerId: _referrerId,
         referrerName: _referrerName,
-        referrerIncentive: _referrerId == null || _hasAmountDue
-            ? null
-            : parseIncentive(_incentiveController),
+        referrerIncentive:
+            _referrerId == null ? null : parseIncentive(_incentiveController),
         discountAmount: _appliedDiscount > 0 ? _discountAmount : null,
         buyerName:
             _buyerNameController.text.trim().isEmpty ? null : _buyerNameController.text.trim(),
