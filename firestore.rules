@@ -34,5 +34,8 @@ service cloud.firestore {
     match /category_images/{document=**} {
       allow read, write: if true;
     }
+    match /estimates/{estimateId} {
+      allow read, write: if true;
+    }
   }
 }

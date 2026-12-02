@@ -18,6 +18,8 @@ import '../../models/sale_model.dart';
 import '../../services/firebase_service.dart';
 import '../../services/invoice_service.dart';
 import '../../services/ledger_service.dart';
+import '../../models/estimate_model.dart';
+import '../../services/estimate_service.dart';
 import '../../services/sales_service.dart';
 import '../../services/settings_service.dart';
 import '../../utils/cart_discount.dart';
@@ -124,7 +126,11 @@ class RecordSaleScreen extends StatefulWidget {
   /// their ledger's "New Sale").
   final Party? party;
 
-  const RecordSaleScreen({super.key, this.party});
+  /// Start with this saved estimate's items and buyer in the cart
+  /// ("Convert to sale"); it's marked converted once the sale completes.
+  final Estimate? fromEstimate;
+
+  const RecordSaleScreen({super.key, this.party, this.fromEstimate});
 
   @override
   State<RecordSaleScreen> createState() => _RecordSaleScreenState();
@@ -369,7 +375,7 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
       _isWholesale = true;
       _paymentMethod = 'Credit';
     }
-    _loadProducts();
+    _loadProducts().then((_) => _applyEstimate());
     _loadCategories();
     _loadRecentSearches();
     _searchController.addListener(_filterProducts);
@@ -379,6 +385,73 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
       });
     });
     initSaleKeyboard();
+  }
+
+  /// The saved estimate this sale was started from, to mark converted
+  /// once the sale goes through.
+  String? _sourceEstimateId;
+
+  /// Fills the cart from [RecordSaleScreen.fromEstimate]: its lines at the
+  /// quoted rates (the discount is re-applied as one amount), wholesale
+  /// mode, buyer and notes. Lines whose product has since been deleted are
+  /// left out, and said so.
+  Future<void> _applyEstimate() async {
+    final estimate = widget.fromEstimate;
+    if (estimate == null || !mounted) return;
+    var missing = 0;
+    _isWholesale = estimate.isWholesale;
+    for (final item in estimate.items) {
+      final product = _findProductById(item.productId);
+      if (product == null) {
+        missing++;
+        continue;
+      }
+      _addToCartWithPrice(
+        product,
+        item.quantity,
+        item.originalPrice ?? item.salePrice,
+        isPerFoot: item.isPerFoot,
+        colorCode: item.colorCode,
+        tintPrice: item.tintPrice,
+        tintUnits: item.tintUnits,
+      );
+    }
+    _buyerNameController.text = estimate.buyerName ?? '';
+    _buyerPhoneController.text = estimate.buyerPhone ?? '';
+    _buyerAddressController.text = estimate.buyerAddress ?? '';
+    _notesController.text = estimate.notes ?? '';
+    final discount = estimate.discountAmount ?? 0;
+    if (discount > 0) {
+      _discountController.text = discount.toStringAsFixed(
+          discount == discount.roundToDouble() ? 0 : 2);
+      _setDiscountAmount(discount);
+    }
+    setState(() => _sourceEstimateId = estimate.id);
+
+    if (estimate.partyId != null) {
+      try {
+        final parties = await LedgerService().getParties(PartyType.customer);
+        final party =
+            parties.where((p) => p.id == estimate.partyId).firstOrNull;
+        if (party != null && mounted) setState(() => _party = party);
+      } catch (_) {
+        // Not linking the ledger isn't worth blocking the sale over.
+      }
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text('Loaded estimate ${estimate.label}'
+          '${missing > 0 ? ' — $missing item${missing == 1 ? '' : 's'} no longer in your products, left out' : ''}'),
+    ));
+  }
+
+  /// After a real sale goes through, marks the estimate it came from as
+  /// converted.
+  void _markEstimateConverted({required bool wasMock}) {
+    final id = _sourceEstimateId;
+    if (id == null || wasMock) return;
+    _sourceEstimateId = null;
+    EstimateService().markConverted(id).catchError((_) {});
   }
 
   // Keyboard control (see SaleKeyboardMixin).
@@ -1982,7 +2055,6 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
           ReferrerSelector(
             name: _referrer?.name,
             incentiveController: _incentiveController,
-            allowIncentive: _paymentMethod != 'Credit',
             onTap: () async {
               final referrer = await showReferrerPicker(context);
               if (referrer == null || !mounted) return;
@@ -2724,9 +2796,8 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
         partyId: _party?.id,
         referrerId: _referrer?.id,
         referrerName: _referrer?.name,
-        referrerIncentive: _referrer == null || _paymentMethod == 'Credit'
-            ? null
-            : parseIncentive(_incentiveController),
+        referrerIncentive:
+            _referrer == null ? null : parseIncentive(_incentiveController),
         buyerName: _buyerNameController.text.trim().isEmpty
             ? null
             : _buyerNameController.text.trim(),
@@ -2743,6 +2814,7 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
       );
 
       await _salesService.createSale(sale);
+      _markEstimateConverted(wasMock: _isMockSale);
 
       if (mounted) {
         final wasMock = _isMockSale;
@@ -4496,9 +4568,8 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
           partyId: _party?.id,
           referrerId: _referrer?.id,
           referrerName: _referrer?.name,
-          referrerIncentive: _referrer == null || _paymentMethod == 'Credit'
-              ? null
-              : parseIncentive(_incentiveController),
+          referrerIncentive:
+              _referrer == null ? null : parseIncentive(_incentiveController),
           buyerName: _buyerNameController.text.trim().isEmpty
               ? null
               : _buyerNameController.text.trim(),
@@ -4520,6 +4591,7 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
     // If sale was completed successfully, clear the form
     if (result == true && mounted) {
       final ledgerParty = _isMockSale ? null : _party;
+      _markEstimateConverted(wasMock: _isMockSale);
       setState(() {
         _selectedQuantities.clear();
         _customPrices.clear();

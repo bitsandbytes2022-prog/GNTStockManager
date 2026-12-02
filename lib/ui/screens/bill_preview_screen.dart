@@ -9,7 +9,9 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
 import '../../models/product_model.dart';
+import '../../models/estimate_model.dart';
 import '../../models/sale_model.dart';
+import '../../services/estimate_service.dart';
 import '../../services/invoice_service.dart';
 import '../../services/sales_service.dart';
 import '../../services/settings_service.dart';
@@ -18,6 +20,7 @@ import '../../utils/gst_rounding.dart';
 import '../../utils/pdf_fonts.dart';
 import '../../utils/bank_details.dart';
 import '../../utils/thermal_print.dart';
+import '../theme/app_theme.dart';
 import '../widgets/thermal_offset_dialog.dart';
 
 /// One line on the bill — a product plus the quantity/price/per-foot flag
@@ -137,6 +140,11 @@ class BillPreviewScreen extends StatefulWidget {
   /// (see [Sale.discountAmount]); it's already in the line prices.
   final double? discountAmount;
 
+  /// For an estimate already saved (reopened from the Estimates list): its
+  /// id. Its number comes in [existingInvoiceNumber]. An unsaved estimate
+  /// is saved by "Save Estimate", or when it's first printed.
+  final String? savedEstimateId;
+
   const BillPreviewScreen({
     super.key,
     required this.lineItems,
@@ -156,6 +164,7 @@ class BillPreviewScreen extends StatefulWidget {
     this.existingInvoiceNumber,
     this.isEstimate = false,
     this.discountAmount,
+    this.savedEstimateId,
   });
 
   @override
@@ -174,6 +183,7 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
       'Your One-Stop Shop for Hardware, Sanitary Ware & Hand Tools';
 
   int? _invoiceNumber;
+  late String? _estimateId = widget.savedEstimateId;
   bool _isLoading = true;
   bool _isSaving = false;
   Uint8List? _logoBytes;
@@ -242,6 +252,13 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
     return _gstEnabled && _gstRate > 0 ? 'Tax Invoice' : 'Estimate';
   }
 
+  /// The bill's number as printed: "E-12" for an estimate.
+  String get _docNumber => _invoiceNumber == null
+      ? 'N/A'
+      : widget.isEstimate
+          ? 'E-$_invoiceNumber'
+          : '$_invoiceNumber';
+
   String get _halfRateLabel {
     final half = _gstRate / 2;
     return half == half.roundToDouble()
@@ -267,8 +284,11 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
       // An existing sale (editing) already has a real invoice number —
       // don't look up/preview the next one, which would show the wrong
       // number on the bill.
+      // An estimate shows its own E- number, not the next invoice number.
       final previewNumber = widget.existingInvoiceNumber ??
-          (await _invoiceService.getCurrentInvoiceNumber()) + 1;
+          (widget.isEstimate
+              ? await EstimateService().peekNextNumber()
+              : (await _invoiceService.getCurrentInvoiceNumber()) + 1);
 
       // Load logo from assets
       try {
@@ -303,6 +323,74 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
     });
   }
 
+  /// One sale line per bill line, so a product bought in more than one
+  /// line is saved as separate lines. An estimate keeps a line's renamed
+  /// label, since that's what was quoted.
+  List<SaleItem> _saleItems() => [
+        for (final line in widget.lineItems)
+          SaleItem(
+            productId: line.product.id,
+            productName: widget.isEstimate ? line.effectiveName : line.productName,
+            productSize: line.product.size,
+            quantity: line.quantity,
+            salePrice: line.price,
+            originalPrice: line.isDiscounted ? line.originalPrice : null,
+            colorCode: line.colorCode,
+            tintPrice: line.tintPrice,
+            tintCost: line.tintCost,
+            tintUnits: line.tintUnits,
+            tintProductId: line.tintProductId,
+            purchasePrice: line.unitCost,
+            isPerFoot: line.isPerFoot,
+            stockUnits: line.stockUnits,
+          ),
+      ];
+
+  /// Saves this estimate (once) so it can be found, reprinted or turned
+  /// into a sale later. Returns false if saving failed.
+  Future<bool> _saveEstimate({bool quiet = false}) async {
+    if (_estimateId != null) return true;
+    setState(() => _isSaving = true);
+    try {
+      final saved = await EstimateService().save(Estimate(
+        id: '',
+        number: 0,
+        createdAt: DateTime.now(),
+        items: _saleItems(),
+        totalAmount: _calculateSubtotal(),
+        discountAmount: widget.discountAmount,
+        isWholesale: widget.isWholesale,
+        partyId: widget.partyId,
+        buyerName: widget.buyerName,
+        buyerPhone: widget.buyerPhone,
+        buyerAddress: widget.buyerAddress,
+        notes: widget.notes,
+      ));
+      if (!mounted) return true;
+      setState(() {
+        _estimateId = saved.id;
+        _invoiceNumber = saved.number;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(quiet
+            ? 'Estimate ${saved.label} saved — find it under More → Estimates'
+            : 'Estimate ${saved.label} saved'),
+        backgroundColor: Colors.green,
+      ));
+      return true;
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Could not save estimate: $e'),
+          backgroundColor: Colors.red,
+        ));
+      }
+      return false;
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
   Future<void> _completeSale() async {
     setState(() => _isSaving = true);
 
@@ -315,26 +403,7 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
         orElse: () => PaymentMethod.cash,
       );
 
-      // Create sale items — one per cart line, so a product bought in more
-      // than one line is saved as separate lines on the invoice.
-      final saleItems = widget.lineItems.map((line) {
-        return SaleItem(
-          productId: line.product.id,
-          productName: line.productName,
-          productSize: line.product.size,
-          quantity: line.quantity,
-          salePrice: line.price,
-          originalPrice: line.isDiscounted ? line.originalPrice : null,
-          colorCode: line.colorCode,
-          tintPrice: line.tintPrice,
-          tintCost: line.tintCost,
-          tintUnits: line.tintUnits,
-          tintProductId: line.tintProductId,
-          purchasePrice: line.unitCost,
-          isPerFoot: line.isPerFoot,
-          stockUnits: line.stockUnits,
-        );
-      }).toList();
+      final saleItems = _saleItems();
 
       // Create sale with invoice number
       final sale = Sale(
@@ -440,6 +509,9 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
   }
 
   Future<void> _printBill({required ThermalRollSize? thermalSize}) async {
+    // A printed estimate is kept, so it can be found again — and it prints
+    // with the number it was saved under.
+    if (widget.isEstimate && !await _saveEstimate(quiet: true)) return;
     try {
       final offsetMm = await SettingsService().getThermalOffsetMm();
       final pageLengthMm = await SettingsService().getThermalPageLengthMm();
@@ -623,7 +695,7 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
                         children: [
                           _invoiceMetaRow(
                               widget.isEstimate ? 'Estimate No.' : 'Invoice No.',
-                              '${_invoiceNumber ?? 'N/A'}'),
+                              '$_docNumber'),
                           pw.SizedBox(height: 4),
                           _invoiceMetaRow(
                               'Dated', DateFormat('dd/MM/yyyy').format(DateTime.now())),
@@ -963,7 +1035,7 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
 
         // Invoice details
         pw.Text(
-          '$_docTitle #: ${_invoiceNumber ?? 'N/A'}',
+          '$_docTitle #: $_docNumber',
           style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold),
         ),
         pw.Text(
@@ -1431,7 +1503,7 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
                 ),
               ),
               Text(
-                '#: ${_invoiceNumber ?? 'N/A'}',
+                '#: $_docNumber',
                 style: TextStyle(
                   fontSize: 14,
                   color: Colors.white,
@@ -1460,7 +1532,7 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(
-            'ESTIMATE #: ${_invoiceNumber ?? 'N/A'}',
+            'ESTIMATE #: $_docNumber',
             style: TextStyle(
               fontSize: 14,
               color: Colors.grey[700],
@@ -1898,6 +1970,29 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
               ),
             ),
           ),
+          if (widget.isEstimate) ...[
+            const SizedBox(width: 12),
+            Expanded(
+              flex: 2,
+              child: ElevatedButton.icon(
+                onPressed:
+                    _isSaving || _estimateId != null ? null : _saveEstimate,
+                icon: Icon(_estimateId != null
+                    ? Icons.check_circle
+                    : Icons.bookmark_add_outlined),
+                label: Text(_estimateId != null
+                    ? 'Saved as $_docNumber'
+                    : _isSaving
+                        ? 'Saving...'
+                        : 'Save Estimate'),
+                style: ElevatedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  backgroundColor: AppColors.blue,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ),
+          ],
           if (!widget.readOnly && !widget.isEstimate) ...[
             const SizedBox(width: 12),
             Expanded(

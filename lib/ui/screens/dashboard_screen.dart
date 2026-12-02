@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:inventory_manager/ui/screens/analytics_dashboard_screen.dart';
 import 'package:inventory_manager/ui/screens/buy_list_screen.dart';
+import 'package:inventory_manager/ui/screens/estimates_screen.dart';
 import 'package:inventory_manager/ui/screens/store_stock_screen.dart';
 import 'package:inventory_manager/ui/screens/category_settings_screen.dart';
 import 'package:inventory_manager/ui/screens/earnings_screen.dart';
@@ -62,6 +63,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
       selectedIcon: Icons.local_fire_department_rounded,
       label: 'Top Sellers',
       page: const TopSellingScreen(),
+    ),
+    _NavItem(
+      icon: Icons.request_quote_outlined,
+      selectedIcon: Icons.request_quote_rounded,
+      label: 'Estimates',
+      page: const EstimatesScreen(),
     ),
     _NavItem(
       icon: Icons.playlist_add_outlined,

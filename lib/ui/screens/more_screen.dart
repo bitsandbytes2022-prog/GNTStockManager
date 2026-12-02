@@ -4,6 +4,7 @@ import '../theme/app_theme.dart';
 import '../theme/motion.dart';
 import 'analytics_dashboard_screen.dart';
 import 'buy_list_screen.dart';
+import 'estimates_screen.dart';
 import 'store_stock_screen.dart';
 import 'category_settings_screen.dart';
 import 'credit_sales_screen.dart';
@@ -45,6 +46,8 @@ class MoreScreen extends StatelessWidget {
           (_) => const ReferrersScreen()),
     ],
     'Tools': [
+      _MoreEntry('Estimates', 'Saved quotations', Icons.request_quote_rounded,
+          AppGradients.gold, (_) => const EstimatesScreen()),
       _MoreEntry('Buy List', 'Items to restock', Icons.playlist_add_check_rounded,
           AppGradients.money, (_) => const BuyListScreen()),
       _MoreEntry('Store Stock', 'Kept in the godown', Icons.warehouse_rounded,
