@@ -233,7 +233,8 @@ Future<pw.Document> buildMonthlyBillBookPdf({
                 _cell(qtyLabel),
                 _cell(formatRate(rate)),
                 _cell(amount.toStringAsFixed(2)),
-                if (showPurchasePrice) _cell(formatRate(it.purchasePrice)),
+                if (showPurchasePrice)
+                  _cell(formatRate(it.purchasePrice), bold: true, size: 10),
               ]);
             }(),
         ],
@@ -360,10 +361,11 @@ Future<pw.Document> buildMonthlyBillBookPdf({
                             fontSize: 8, fontWeight: pw.FontWeight.bold)),
                     row('${it.qtyLabel} x ${formatRate(rate)}',
                         'INR ${amount.toStringAsFixed(2)}'),
+                    // Solid black and bold: grey prints faint on thermal.
                     if (showPurchasePrice)
-                      pw.Text('Cost ${formatRate(it.purchasePrice)}/unit',
-                          style: const pw.TextStyle(
-                              fontSize: 7, color: PdfColors.grey700)),
+                      pw.Text('COST: ${formatRate(it.purchasePrice)}/unit',
+                          style: pw.TextStyle(
+                              fontSize: 10, fontWeight: pw.FontWeight.bold)),
                   ],
                 ),
               ),
@@ -518,12 +520,13 @@ Future<pw.Document> buildMonthlyBillBookPdf({
   return pdf;
 }
 
-pw.Widget _cell(String text, {bool bold = false}) => pw.Padding(
+pw.Widget _cell(String text, {bool bold = false, double size = 8}) =>
+    pw.Padding(
       padding: const pw.EdgeInsets.all(2),
       child: pw.Text(
         text,
         style: pw.TextStyle(
-          fontSize: 8,
+          fontSize: size,
           fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
         ),
       ),
