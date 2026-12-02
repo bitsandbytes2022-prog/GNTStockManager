@@ -1400,6 +1400,8 @@ class _SalesListScreenState extends State<SalesListScreen> {
             combine: config.combine,
             maxItemsPerBill: config.maxItemsPerBill,
             separateBuyers: config.separateBuyers,
+            itemWise: config.itemWise,
+            showPurchasePrice: config.showPurchasePrice,
             salesLabel: config.which == _BillBookSales.all
                 ? null
                 : config.which.pdfLabel,
@@ -3362,6 +3364,8 @@ class _BillBookConfig {
   final bool combine;
   final int maxItemsPerBill;
   final bool separateBuyers;
+  final bool itemWise;
+  final bool showPurchasePrice;
 
   /// Thermal roll to print on; null for A4.
   final ThermalRollSize? thermalSize;
@@ -3374,6 +3378,8 @@ class _BillBookConfig {
     required this.combine,
     required this.maxItemsPerBill,
     required this.separateBuyers,
+    this.itemWise = false,
+    this.showPurchasePrice = false,
     this.thermalSize,
   });
 }
@@ -3394,6 +3400,8 @@ class _MonthlyBillBookDialogState extends State<_MonthlyBillBookDialog> {
       TextEditingController(text: '18');
   bool _combine = false;
   bool _separateBuyers = true;
+  bool _itemWise = false;
+  bool _showPurchasePrice = false;
   ThermalRollSize? _thermalSize; // null = A4
   final TextEditingController _maxItemsController =
       TextEditingController(text: '15');
@@ -3577,6 +3585,38 @@ class _MonthlyBillBookDialogState extends State<_MonthlyBillBookDialog> {
                 ],
               ),
             ),
+          if (_combine)
+            Padding(
+              padding: const EdgeInsets.only(left: 12),
+              child: Row(
+                children: [
+                  Checkbox(
+                    value: _itemWise,
+                    onChanged: (v) => setState(() => _itemWise = v ?? false),
+                  ),
+                  const Expanded(
+                    child: Text(
+                        'One line per item for the month (fewest pages) — '
+                        'e.g. sockets sold on 5 days print as one line of 5, '
+                        'at the actual amounts',
+                        style: TextStyle(fontSize: 12)),
+                  ),
+                ],
+              ),
+            ),
+          Row(
+            children: [
+              Checkbox(
+                value: _showPurchasePrice,
+                onChanged: (v) =>
+                    setState(() => _showPurchasePrice = v ?? false),
+              ),
+              const Expanded(
+                child: Text('Show purchase price on each line (your copy)',
+                    style: TextStyle(fontSize: 13)),
+              ),
+            ],
+          ),
         ],
       ),
       actions: [
@@ -3598,6 +3638,8 @@ class _MonthlyBillBookDialogState extends State<_MonthlyBillBookDialog> {
                 combine: _combine,
                 maxItemsPerBill: maxItems < 1 ? 15 : maxItems,
                 separateBuyers: _separateBuyers,
+                itemWise: _combine && _itemWise,
+                showPurchasePrice: _showPurchasePrice,
                 thermalSize: _thermalSize,
               ),
             );

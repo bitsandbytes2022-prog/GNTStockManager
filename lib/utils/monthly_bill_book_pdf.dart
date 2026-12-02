@@ -55,6 +55,11 @@ Future<pw.Document> buildMonthlyBillBookPdf({
   // Which sales the book holds when it isn't all of them ("Retail sales"),
   // shown after the month in its titles.
   String? salesLabel,
+  // With [combine]: one line per item for the whole month (see
+  // itemWiseBills) instead of keeping each sale's lines together.
+  bool itemWise = false,
+  // Print each line's purchase price too — for the shop's own copy.
+  bool showPurchasePrice = false,
 }) async {
   final pdf = pw.Document(
     theme: pw.ThemeData.withFont(fontFallback: await loadUnicodeFallbackFonts()),
@@ -66,10 +71,22 @@ Future<pw.Document> buildMonthlyBillBookPdf({
       final byInvoice = a.invoiceNumber.compareTo(b.invoiceNumber);
       return byInvoice != 0 ? byInvoice : a.createdAt.compareTo(b.createdAt);
     });
-  final ordered = combine
-      ? combineSalesIntoBills(realSales,
-          maxItems: maxItemsPerBill, separateBuyers: separateBuyers)
-      : realSales.map(BookBill.fromSale).toList();
+  final ordered = !combine
+      ? realSales.map(BookBill.fromSale).toList()
+      : itemWise
+          ? itemWiseBills(realSales,
+              maxItems: maxItemsPerBill, separateBuyers: separateBuyers)
+          : combineSalesIntoBills(realSales,
+              maxItems: maxItemsPerBill, separateBuyers: separateBuyers);
+
+  // "Covers sales #3, #9, #12" — or, for a bill drawn from many sales, a
+  // short range so it doesn't take half the roll.
+  String covers(BookBill b) {
+    final n = b.sourceInvoices;
+    return n.length <= 6
+        ? 'Covers sales ${n.map((x) => '#$x').join(', ')}'
+        : 'Covers ${n.length} sales, #${n.first} to #${n.last}';
+  }
 
   final withGst = showGst && gstRate > 0;
   final breakups = {
@@ -151,9 +168,7 @@ Future<pw.Document> buildMonthlyBillBookPdf({
                 pw.Text('Payment  ${sale.paymentLabel}',
                     style: const pw.TextStyle(fontSize: 9)),
                 if (sale.isCombined)
-                  pw.Text(
-                      'Covers sales '
-                      '${sale.sourceInvoices.map((n) => '#$n').join(', ')}',
+                  pw.Text(covers(sale),
                       style: const pw.TextStyle(
                           fontSize: 7, color: PdfColors.grey700)),
               ],
@@ -187,11 +202,12 @@ Future<pw.Document> buildMonthlyBillBookPdf({
       // Items — a plain Table spans across pages on its own.
       pw.Table(
         border: pw.TableBorder.all(width: 0.6, color: PdfColors.grey600),
-        columnWidths: const {
-          0: pw.FlexColumnWidth(4),
-          1: pw.FlexColumnWidth(1.2),
-          2: pw.FlexColumnWidth(1.6),
-          3: pw.FlexColumnWidth(1.8),
+        columnWidths: {
+          0: const pw.FlexColumnWidth(4),
+          1: const pw.FlexColumnWidth(1.2),
+          2: const pw.FlexColumnWidth(1.6),
+          3: const pw.FlexColumnWidth(1.8),
+          if (showPurchasePrice) 4: const pw.FlexColumnWidth(1.5),
         },
         children: [
           pw.TableRow(
@@ -201,6 +217,7 @@ Future<pw.Document> buildMonthlyBillBookPdf({
               _cell('Qty', bold: true),
               _cell(showGst ? 'Rate (Excl. GST)' : 'Rate', bold: true),
               _cell('Amount', bold: true),
+              if (showPurchasePrice) _cell('Cost / unit', bold: true),
             ],
           ),
           for (var i = 0; i < sale.items.length; i++)
@@ -216,6 +233,7 @@ Future<pw.Document> buildMonthlyBillBookPdf({
                 _cell(qtyLabel),
                 _cell(formatRate(rate)),
                 _cell(amount.toStringAsFixed(2)),
+                if (showPurchasePrice) _cell(formatRate(it.purchasePrice)),
               ]);
             }(),
         ],
@@ -306,8 +324,7 @@ Future<pw.Document> buildMonthlyBillBookPdf({
         pw.Text('Date: ${DateFormat('dd/MM/yyyy').format(sale.date)}', style: small),
         pw.Text('Payment: ${sale.paymentLabel}', style: small),
         if (sale.isCombined)
-          pw.Text(
-              'Covers sales ${sale.sourceInvoices.map((n) => '#$n').join(', ')}',
+          pw.Text(covers(sale),
               style: const pw.TextStyle(fontSize: 7)),
         if (sale.hasBuyer) ...[
           pw.SizedBox(height: 2),
@@ -343,6 +360,10 @@ Future<pw.Document> buildMonthlyBillBookPdf({
                             fontSize: 8, fontWeight: pw.FontWeight.bold)),
                     row('${it.qtyLabel} x ${formatRate(rate)}',
                         'INR ${amount.toStringAsFixed(2)}'),
+                    if (showPurchasePrice)
+                      pw.Text('Cost ${formatRate(it.purchasePrice)}/unit',
+                          style: const pw.TextStyle(
+                              fontSize: 7, color: PdfColors.grey700)),
                   ],
                 ),
               ),

@@ -142,8 +142,12 @@ List<BookBill> combineSalesIntoBills(
       return byNumber != 0 ? byNumber : a.date.compareTo(b.date);
     });
 
-  // Two parts of one split sale can both end up numbered after it; tell
-  // them apart as 14/1, 14/2, ...
+  return _numberUnique(bills);
+}
+
+/// Bills sharing a number (two parts of one split sale both numbered after
+/// it) are told apart as 14/1, 14/2, ...
+List<BookBill> _numberUnique(List<BookBill> bills) {
   final seen = <String, int>{};
   for (final b in bills) {
     seen[b.number] = (seen[b.number] ?? 0) + 1;
@@ -168,6 +172,122 @@ List<BookBill> combineSalesIntoBills(
       else
         b,
   ];
+}
+
+/// The fewest-lines book: every sale of the same item in the month (per
+/// customer, with [separateBuyers]) becomes ONE line — five ½" sockets sold
+/// on five days print as one line of 5. Lines at different rates merge
+/// too, at their average rate, so each line's amount is exactly what those
+/// sales came to and every bill's total is unchanged. The merged lines are
+/// then cut into bills of [maxItems].
+List<BookBill> itemWiseBills(
+  List<Sale> sales, {
+  int maxItems = 15,
+  bool separateBuyers = true,
+}) {
+  assert(maxItems > 0);
+  final byGroup = <String, List<Sale>>{};
+  for (final sale in sales) {
+    if (sale.items.isEmpty) continue;
+    byGroup
+        .putIfAbsent(separateBuyers ? _buyerKey(sale) : '', () => [])
+        .add(sale);
+  }
+
+  final bills = <BookBill>[];
+  for (final group in byGroup.values) {
+    group.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    final lines = <String, _ItemTotal>{};
+    for (final sale in group) {
+      for (final it in sale.items) {
+        lines
+            .putIfAbsent(
+                // Custom items get a fresh id per sale; match them by name.
+                '${it.productId.startsWith('custom_') ? 'custom' : it.productId}'
+                '|${it.productName}|${it.productSize}|${it.isPerFoot}',
+                () => _ItemTotal(it))
+            .add(it, sale);
+      }
+    }
+    final merged = lines.values.toList()
+      ..sort((a, b) => a.first.productName
+          .toLowerCase()
+          .compareTo(b.first.productName.toLowerCase()));
+
+    final groupTotal = merged.fold<double>(0, (s, l) => s + l.amount);
+    final groupDue =
+        group.fold<double>(0, (s, x) => s + (x.isCredit ? x.amountDue : 0));
+    final methods = <String>[];
+    for (final s in group) {
+      if (!methods.contains(s.paymentMethod.label)) {
+        methods.add(s.paymentMethod.label);
+      }
+    }
+    Sale? buyer;
+    for (final s in group) {
+      if (BookBill.fromSale(s).hasBuyer) {
+        buyer = s;
+        break;
+      }
+    }
+
+    for (var start = 0; start < merged.length; start += maxItems) {
+      final chunk = merged.skip(start).take(maxItems).toList();
+      final total = chunk.fold<double>(0, (s, l) => s + l.amount);
+      final invoices = {for (final l in chunk) ...l.invoices}.toList()..sort();
+      bills.add(BookBill(
+        number: '${invoices.last}',
+        date: chunk
+            .map((l) => l.latest)
+            .reduce((a, b) => a.isAfter(b) ? a : b),
+        items: [for (final l in chunk) l.toItem()],
+        totalAmount: total,
+        amountDue: groupTotal > 0 ? groupDue * total / groupTotal : 0,
+        paymentLabel: methods.join(' + '),
+        buyerName: buyer?.buyerName,
+        buyerPhone: buyer?.buyerPhone,
+        buyerAddress: buyer?.buyerAddress,
+        sourceInvoices: invoices,
+      ));
+    }
+  }
+
+  bills.sort((a, b) {
+    final byNumber = a.sourceInvoices.last.compareTo(b.sourceInvoices.last);
+    return byNumber != 0 ? byNumber : a.date.compareTo(b.date);
+  });
+  return _numberUnique(bills);
+}
+
+/// One item's sales across a month, added up.
+class _ItemTotal {
+  final SaleItem first;
+  double qty = 0;
+  double amount = 0;
+  double cost = 0;
+  final Set<int> invoices = {};
+  DateTime latest = DateTime(0);
+
+  _ItemTotal(this.first);
+
+  void add(SaleItem it, Sale sale) {
+    qty += it.quantity;
+    amount += it.total;
+    cost += it.purchasePrice * it.quantity;
+    invoices.add(sale.invoiceNumber);
+    if (sale.createdAt.isAfter(latest)) latest = sale.createdAt;
+  }
+
+  /// The merged line: average rate, so rate × qty is the exact amount.
+  SaleItem toItem() => SaleItem(
+        productId: first.productId,
+        productName: first.productName,
+        productSize: first.productSize,
+        purchasePrice: qty > 0 ? cost / qty : first.purchasePrice,
+        salePrice: qty > 0 ? amount / qty : first.salePrice,
+        quantity: qty,
+        isPerFoot: first.isPerFoot,
+      );
 }
 
 String _buyerKey(Sale s) {

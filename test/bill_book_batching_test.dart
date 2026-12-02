@@ -98,4 +98,58 @@ void main() {
     expect(bill.amountDue, closeTo(30, 0.001));
     expect(bill.totalAmount, closeTo(60, 0.001));
   });
+
+  group('item-wise', () {
+    Sale with_(int no, List<SaleItem> items, {int day = 1, String? buyer}) =>
+        Sale(
+          id: 's$no',
+          invoiceNumber: no,
+          items: items,
+          totalAmount: items.fold(0, (s, i) => s + i.total),
+          createdAt: DateTime(2026, 9, day),
+          buyerName: buyer,
+          paymentMethod: PaymentMethod.cash,
+        );
+
+    test('the same item across days becomes one line, amounts exact', () {
+      final sales = [
+        with_(1, [item('Socket', qty: 2, price: 20), item('Elbow', price: 15)], day: 2),
+        with_(2, [item('Socket', qty: 1, price: 22)], day: 5),
+        with_(3, [item('Socket', qty: 2, price: 20)], day: 9),
+      ];
+      final bills = itemWiseBills(sales);
+      expect(bills, hasLength(1));
+      final bill = bills.single;
+      expect(bill.items.map((i) => i.productName), ['Elbow', 'Socket']);
+      final socket = bill.items.last;
+      expect(socket.quantity, 5);
+      expect(socket.total, closeTo(102, 1e-9)); // 40 + 22 + 40
+      expect(socket.purchasePrice, closeTo(102 * 0.7 / 5, 1e-9));
+      expect(bill.totalAmount, closeTo(total(sales), 1e-9));
+      expect(bill.sourceInvoices, [1, 2, 3]);
+      expect(bill.number, '3');
+      expect(bill.date, DateTime(2026, 9, 9));
+    });
+
+    test('cuts into bills of maxItems and keeps customers apart', () {
+      final many = [
+        for (var i = 0; i < 20; i++) with_(i + 1, [item('item$i')], day: i + 1)
+      ];
+      final bills = itemWiseBills(many, maxItems: 8);
+      expect(bills.map((b) => b.items.length).toList()..sort(), [4, 8, 8]);
+      expect(total(bills), closeTo(total(many), 1e-9));
+
+      final split = itemWiseBills([
+        with_(1, [item('Socket')], buyer: 'Ram'),
+        with_(2, [item('Socket')], buyer: 'Shyam'),
+      ]);
+      expect(split, hasLength(2));
+      expect(
+          itemWiseBills([
+            with_(1, [item('Socket')], buyer: 'Ram'),
+            with_(2, [item('Socket')], buyer: 'Shyam'),
+          ], separateBuyers: false),
+          hasLength(1));
+    });
+  });
 }
