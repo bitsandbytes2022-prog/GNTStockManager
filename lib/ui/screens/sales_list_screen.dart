@@ -22,6 +22,7 @@ import '../../utils/pdf_fonts.dart';
 import '../../utils/pdf_logo.dart';
 import '../../utils/thermal_print.dart';
 import '../widgets/thermal_offset_dialog.dart';
+import '../widgets/split_sale_dialog.dart';
 import 'package:inventory_manager/ui/screens/return_items_screen.dart';
 
 import 'edit_sales_screen.dart';
@@ -300,6 +301,35 @@ class _SalesListScreenState extends State<SalesListScreen> {
     if (width > 900) return 1.1;    // Small desktop/tablet
     if (width > 600) return 1.0;    // Large phone
     return 0.85;                    // Phone (taller than wide)
+  }
+
+  /// Moves some of [sale]'s items onto a new bill (see SalesService.splitSale).
+  Future<void> _splitSale(Sale sale) async {
+    if (sale.items.length < 2 &&
+        (sale.items.isEmpty || sale.items.first.quantity <= 1)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('This bill has only one item — nothing to split.')));
+      return;
+    }
+    final moveQty = await showSplitSaleDialog(context, sale);
+    if (moveQty == null || !mounted) return;
+    try {
+      final newSale = await _salesService.splitSale(sale, moveQty);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Split done: new bill #${newSale.invoiceNumber} '
+            '(₹${newSale.totalAmount.toStringAsFixed(2)}), '
+            '#${sale.invoiceNumber} keeps the rest'),
+        backgroundColor: AppColors.green,
+      ));
+      _refreshSales();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(e.toString().replaceFirst('Exception: ', '')),
+        backgroundColor: AppColors.stockOut,
+      ));
+    }
   }
 
   Future<void> _returnItems(Sale sale) async {
@@ -1401,7 +1431,6 @@ class _SalesListScreenState extends State<SalesListScreen> {
             maxItemsPerBill: config.maxItemsPerBill,
             separateBuyers: config.separateBuyers,
             itemWise: config.itemWise,
-            showPurchasePrice: config.showPurchasePrice,
             salesLabel: config.which == _BillBookSales.all
                 ? null
                 : config.which.pdfLabel,
@@ -2164,6 +2193,7 @@ class _SalesListScreenState extends State<SalesListScreen> {
                     onEdit: () => _editSale(sale),
                     onDelete: () => _deleteSale(sale),
                     onReturn: () => _returnItems(sale),
+                    onSplit: () => _splitSale(sale),
                     onPrint: () => _showPrintOptions(sale),
                     onConvertToEstimate: () => _showPrintOptions(sale, isEstimate: true),
                     onRecordPayment: () => _recordPayment(sale),
@@ -2439,6 +2469,7 @@ class _SaleCard extends StatefulWidget {
   final VoidCallback onDelete;
   final VoidCallback onEdit;
   final VoidCallback onReturn;
+  final VoidCallback onSplit;
   final VoidCallback onPrint;
   final VoidCallback onConvertToEstimate;
   final VoidCallback onRecordPayment;
@@ -2451,6 +2482,7 @@ class _SaleCard extends StatefulWidget {
     required this.onLongPress,
     required this.onDelete,
     required this.onReturn,
+    required this.onSplit,
     required this.onEdit,
     required this.onPrint,
     required this.onConvertToEstimate,
@@ -2683,6 +2715,18 @@ class _SaleCardState extends State<_SaleCard> {
                               ),
                             ),
                             const PopupMenuItem(
+                              value: 'split',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.call_split_rounded,
+                                      size: 18, color: AppColors.navy),
+                                  SizedBox(width: 8),
+                                  Text('Split into another bill',
+                                      style: TextStyle(fontSize: 13)),
+                                ],
+                              ),
+                            ),
+                            const PopupMenuItem(
                               value: 'return',
                               child: Row(
                                 children: [
@@ -2716,6 +2760,8 @@ class _SaleCardState extends State<_SaleCard> {
                               widget.onConvertToEstimate();
                             } else if (value == 'return') {
                               widget.onReturn();
+                            } else if (value == 'split') {
+                              widget.onSplit();
                             } else if (value == 'delete') {
                               widget.onDelete();
                             } else if (value == 'edit') {
@@ -3365,7 +3411,6 @@ class _BillBookConfig {
   final int maxItemsPerBill;
   final bool separateBuyers;
   final bool itemWise;
-  final bool showPurchasePrice;
 
   /// Thermal roll to print on; null for A4.
   final ThermalRollSize? thermalSize;
@@ -3379,7 +3424,6 @@ class _BillBookConfig {
     required this.maxItemsPerBill,
     required this.separateBuyers,
     this.itemWise = false,
-    this.showPurchasePrice = false,
     this.thermalSize,
   });
 }
@@ -3401,7 +3445,6 @@ class _MonthlyBillBookDialogState extends State<_MonthlyBillBookDialog> {
   bool _combine = false;
   bool _separateBuyers = true;
   bool _itemWise = false;
-  bool _showPurchasePrice = false;
   ThermalRollSize? _thermalSize; // null = A4
   final TextEditingController _maxItemsController =
       TextEditingController(text: '15');
@@ -3604,19 +3647,6 @@ class _MonthlyBillBookDialogState extends State<_MonthlyBillBookDialog> {
                 ],
               ),
             ),
-          Row(
-            children: [
-              Checkbox(
-                value: _showPurchasePrice,
-                onChanged: (v) =>
-                    setState(() => _showPurchasePrice = v ?? false),
-              ),
-              const Expanded(
-                child: Text('Show purchase price on each line (your copy)',
-                    style: TextStyle(fontSize: 13)),
-              ),
-            ],
-          ),
         ],
       ),
       actions: [
@@ -3639,7 +3669,6 @@ class _MonthlyBillBookDialogState extends State<_MonthlyBillBookDialog> {
                 maxItemsPerBill: maxItems < 1 ? 15 : maxItems,
                 separateBuyers: _separateBuyers,
                 itemWise: _combine && _itemWise,
-                showPurchasePrice: _showPurchasePrice,
                 thermalSize: _thermalSize,
               ),
             );

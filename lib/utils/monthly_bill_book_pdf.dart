@@ -58,8 +58,6 @@ Future<pw.Document> buildMonthlyBillBookPdf({
   // With [combine]: one line per item for the whole month (see
   // itemWiseBills) instead of keeping each sale's lines together.
   bool itemWise = false,
-  // Print each line's purchase price too — for the shop's own copy.
-  bool showPurchasePrice = false,
 }) async {
   final pdf = pw.Document(
     theme: pw.ThemeData.withFont(fontFallback: await loadUnicodeFallbackFonts()),
@@ -202,12 +200,11 @@ Future<pw.Document> buildMonthlyBillBookPdf({
       // Items — a plain Table spans across pages on its own.
       pw.Table(
         border: pw.TableBorder.all(width: 0.6, color: PdfColors.grey600),
-        columnWidths: {
-          0: const pw.FlexColumnWidth(4),
-          1: const pw.FlexColumnWidth(1.2),
-          2: const pw.FlexColumnWidth(1.6),
-          3: const pw.FlexColumnWidth(1.8),
-          if (showPurchasePrice) 4: const pw.FlexColumnWidth(1.5),
+        columnWidths: const {
+          0: pw.FlexColumnWidth(4),
+          1: pw.FlexColumnWidth(1.2),
+          2: pw.FlexColumnWidth(1.6),
+          3: pw.FlexColumnWidth(1.8),
         },
         children: [
           pw.TableRow(
@@ -215,26 +212,20 @@ Future<pw.Document> buildMonthlyBillBookPdf({
             children: [
               _cell('Description of Goods', bold: true),
               _cell('Qty', bold: true),
-              _cell(showGst ? 'Rate (Excl. GST)' : 'Rate', bold: true),
+              _cell(withGst ? 'Rate (Incl. GST)' : 'Rate', bold: true),
               _cell('Amount', bold: true),
-              if (showPurchasePrice) _cell('Cost / unit', bold: true),
             ],
           ),
           for (var i = 0; i < sale.items.length; i++)
             () {
+              // Prices as charged, GST included; the GST in them is
+              // broken out under the table.
               final it = sale.items[i];
-              final line = gst?.lines[i];
-              final rate = line?.rate ?? it.salePrice;
-              final amount = line?.amount ?? it.total;
-              final qtyLabel =
-                  it.qtyLabel;
               return pw.TableRow(children: [
                 _cell('${it.productName} (${it.productSize})'),
-                _cell(qtyLabel),
-                _cell(formatRate(rate)),
-                _cell(amount.toStringAsFixed(2)),
-                if (showPurchasePrice)
-                  _cell(formatRate(it.purchasePrice), bold: true, size: 10),
+                _cell(it.qtyLabel),
+                _cell(formatRate(it.salePrice)),
+                _cell(it.total.toStringAsFixed(2)),
               ]);
             }(),
         ],
@@ -245,6 +236,9 @@ Future<pw.Document> buildMonthlyBillBookPdf({
         crossAxisAlignment: pw.CrossAxisAlignment.end,
         children: [
           if (gst != null) ...[
+            pw.Text('GST included in the prices above',
+                style: pw.TextStyle(
+                    fontSize: 8, fontStyle: pw.FontStyle.italic)),
             _amountRow('Taxable Value', gst.taxable),
             _amountRow('CGST @ $halfRateLabel%', gst.halfGst),
             _amountRow('SGST @ $halfRateLabel%', gst.halfGst),
@@ -344,10 +338,8 @@ Future<pw.Document> buildMonthlyBillBookPdf({
         pw.SizedBox(height: 2),
         for (var i = 0; i < sale.items.length; i++)
           () {
+            // Prices as charged, GST included (broken out below).
             final it = sale.items[i];
-            final line = gst?.lines[i];
-            final rate = line?.rate ?? it.salePrice;
-            final amount = line?.amount ?? it.total;
             // Inseparable: keeps an item's name and its qty x rate line on
             // the same page of the roll.
             return pw.Inseparable(
@@ -359,13 +351,8 @@ Future<pw.Document> buildMonthlyBillBookPdf({
                     pw.Text('${i + 1}. ${it.productName} (${it.productSize})',
                         style: pw.TextStyle(
                             fontSize: 8, fontWeight: pw.FontWeight.bold)),
-                    row('${it.qtyLabel} x ${formatRate(rate)}',
-                        'INR ${amount.toStringAsFixed(2)}'),
-                    // Solid black and bold: grey prints faint on thermal.
-                    if (showPurchasePrice)
-                      pw.Text('COST: ${formatRate(it.purchasePrice)}/unit',
-                          style: pw.TextStyle(
-                              fontSize: 10, fontWeight: pw.FontWeight.bold)),
+                    row('${it.qtyLabel} x ${formatRate(it.salePrice)}',
+                        'INR ${it.total.toStringAsFixed(2)}'),
                   ],
                 ),
               ),
@@ -374,6 +361,8 @@ Future<pw.Document> buildMonthlyBillBookPdf({
         dashed(),
         pw.SizedBox(height: 2),
         if (gst != null) ...[
+          pw.Text('GST included in prices above:',
+              style: pw.TextStyle(fontSize: 7, fontStyle: pw.FontStyle.italic)),
           row('Taxable Value', 'INR ${gst.taxable.toStringAsFixed(2)}'),
           row('CGST @ $halfRateLabel%', 'INR ${gst.halfGst.toStringAsFixed(2)}'),
           row('SGST @ $halfRateLabel%', 'INR ${gst.halfGst.toStringAsFixed(2)}'),
@@ -520,13 +509,12 @@ Future<pw.Document> buildMonthlyBillBookPdf({
   return pdf;
 }
 
-pw.Widget _cell(String text, {bool bold = false, double size = 8}) =>
-    pw.Padding(
+pw.Widget _cell(String text, {bool bold = false}) => pw.Padding(
       padding: const pw.EdgeInsets.all(2),
       child: pw.Text(
         text,
         style: pw.TextStyle(
-          fontSize: size,
+          fontSize: 8,
           fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
         ),
       ),

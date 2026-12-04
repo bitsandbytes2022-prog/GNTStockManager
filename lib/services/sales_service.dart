@@ -4,6 +4,8 @@ import 'package:intl/intl.dart';
 
 import '../models/sale_model.dart';
 import '../utils/quantity.dart';
+import '../utils/sale_split.dart';
+import 'invoice_service.dart';
 
 /// Optimized SalesService with Singleton pattern and counter tracking
 class SalesService {
@@ -774,6 +776,86 @@ class SalesService {
   // ==========================================
   // DELETE SALE WITH COUNTER UPDATES
   // ==========================================
+  /// Moves part of [sale] onto a new bill: [moveQty] maps a line's index
+  /// to how much of it to move. The new sale gets the next invoice number
+  /// and keeps the original's date, customer, payment method and ledger
+  /// party. Stock isn't touched — the goods were already sold — so this
+  /// only re-divides the paperwork.
+  ///
+  /// Money: a paid sale stays paid on both bills. A credit sale keeps its
+  /// payments on the original bill and the new bill starts unpaid, so it's
+  /// refused when more has been paid than the original would be left
+  /// owing. Sales with returns aren't split. Returns the new sale.
+  Future<Sale> splitSale(Sale sale, Map<int, double> moveQty) async {
+    final saleRef = _firestore.collection(_salesCollection).doc(sale.id);
+    final fresh = await saleRef.get();
+    if (fresh.data()?['hasReturns'] == true) {
+      throw Exception(
+          'Invoice #${sale.invoiceNumber} has returned items, so it can\'t be split.');
+    }
+
+    final split = splitSaleLines(sale.items, moveQty);
+    if (split.moved.isEmpty) throw Exception('Pick at least one item to move.');
+    if (split.keep.isEmpty) {
+      throw Exception('Leave at least one item on the original bill.');
+    }
+
+    final movedTotal = split.movedTotal;
+    final keptTotal = sale.totalAmount - movedTotal;
+    final paidInFull = !sale.isCredit;
+    if (!paidInFull && sale.amountPaid > keptTotal + 0.01) {
+      throw Exception(
+          '₹${sale.amountPaid.toStringAsFixed(0)} has already been paid on this '
+          'bill — more than ₹${keptTotal.toStringAsFixed(0)} would be left on it. '
+          'Move fewer items.');
+    }
+
+    final invoiceNumber = await InvoiceService().getNextInvoiceNumber();
+    final newRef = _firestore.collection(_salesCollection).doc();
+    final note = 'Split from invoice #${sale.invoiceNumber}';
+    final newSale = Sale(
+      id: newRef.id,
+      invoiceNumber: invoiceNumber,
+      items: split.moved,
+      totalAmount: movedTotal,
+      createdAt: sale.createdAt,
+      notes: note,
+      paymentMethod: sale.paymentMethod,
+      isMock: sale.isMock,
+      isWholesale: sale.isWholesale,
+      partyId: sale.partyId,
+      buyerName: sale.buyerName,
+      buyerPhone: sale.buyerPhone,
+      buyerAddress: sale.buyerAddress,
+      // Paid sales stay paid; a credit bill's new half starts unpaid.
+      amountPaid: paidInFull ? movedTotal : 0,
+      discountAmount: split.movedDiscount,
+      // The plumber/painter still brought these items; any incentive paid
+      // stays recorded on the original bill.
+      referrerId: sale.referrerId,
+      referrerName: sale.referrerName,
+    );
+
+    final batch = _firestore.batch();
+    batch.update(saleRef, {
+      'items': [for (final i in split.keep) i.toMap()],
+      'totalAmount': keptTotal,
+      if (paidInFull) 'amountPaid': keptTotal,
+      'discountAmount': split.keptDiscount,
+    });
+    batch.set(newRef, newSale.toFirestore());
+    if (!sale.isMock) {
+      batch.set(
+        _firestore.collection(_statsCollection).doc('revenue'),
+        {'totalSales': FieldValue.increment(1)},
+        SetOptions(merge: true),
+      );
+    }
+    await batch.commit();
+    clearCache();
+    return newSale;
+  }
+
   Future<void> deleteSale(String saleId, List<SaleItem> items) async {
     final batch = _firestore.batch();
 
