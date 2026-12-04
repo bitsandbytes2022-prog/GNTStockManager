@@ -785,15 +785,11 @@ class SalesService {
   /// Money: a paid sale stays paid on both bills. A credit sale keeps its
   /// payments on the original bill and the new bill starts unpaid, so it's
   /// refused when more has been paid than the original would be left
-  /// owing. Sales with returns aren't split. Returns the new sale.
+  /// owing. A sale with returns splits what's left on it (returned items
+  /// were already taken off); its return history stays with the original
+  /// bill. Returns the new sale.
   Future<Sale> splitSale(Sale sale, Map<int, double> moveQty) async {
     final saleRef = _firestore.collection(_salesCollection).doc(sale.id);
-    final fresh = await saleRef.get();
-    if (fresh.data()?['hasReturns'] == true) {
-      throw Exception(
-          'Invoice #${sale.invoiceNumber} has returned items, so it can\'t be split.');
-    }
-
     final split = splitSaleLines(sale.items, moveQty);
     if (split.moved.isEmpty) throw Exception('Pick at least one item to move.');
     if (split.keep.isEmpty) {
