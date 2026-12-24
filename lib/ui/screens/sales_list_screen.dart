@@ -27,7 +27,7 @@ import 'package:inventory_manager/ui/screens/return_items_screen.dart';
 
 import 'edit_sales_screen.dart';
 import '../../utils/quantity.dart';
-import '../../utils/product_search.dart';
+import '../../utils/sale_search.dart';
 import '../../utils/bill_share.dart';
 import 'credit_sales_screen.dart';
 
@@ -506,13 +506,14 @@ class _SalesListScreenState extends State<SalesListScreen> {
   Future<void> _showSaleDetails(Sale sale) async {
     // Opened from a product search, the bill starts filtered to what was
     // searched — unless it matched on the buyer, not an item.
-    final query = _searchQuery.trim();
-    final byItem = saleItemsMatching(sale, query).isNotEmpty;
+    final match = matchSaleSearch(sale, _searchQuery);
+    final itemQuery =
+        match != null && match.items.isNotEmpty ? match.itemQuery : '';
     await showDialog(
       context: context,
       builder: (context) => _SaleDetailsDialog(
         sale: sale,
-        initialQuery: byItem ? query : '',
+        initialQuery: itemQuery,
         onEditItem: (index) => _editSale(sale, itemIndex: index),
         onReturnItem: (item) => _returnItems(sale, focusItem: item),
         onSharePdf: () => _sharePdf(sale),
@@ -1746,29 +1747,12 @@ class _SalesListScreenState extends State<SalesListScreen> {
     }).toList();
   }
 
+  /// One box for buyer and items together — see [matchSaleSearch].
   List<Sale> _filterSalesBySearch(List<Sale> sales) {
-    if (_searchQuery.isEmpty) return sales;
-
-    final query = _searchQuery.trim().toLowerCase();
-    if (query.isEmpty) return sales;
-    final digits = query.replaceAll(RegExp(r'[^0-9]'), '');
-    final billNo = RegExp(r'^#?\d+$').hasMatch(query) ? int.tryParse(digits) : null;
-    return sales.where((sale) {
-      if (billNo != null && sale.invoiceNumber == billNo) return true;
-      if (digits.length >= 4 &&
-          (sale.buyerPhone ?? '').replaceAll(RegExp(r'\D'), '').contains(digits)) {
-        return true;
-      }
-      if (sale.buyerName != null &&
-          sale.buyerName!.toLowerCase().contains(query)) {
-        return true;
-      }
-      if (sale.referrerName != null &&
-          sale.referrerName!.toLowerCase().contains(query)) {
-        return true;
-      }
-      return saleItemsMatching(sale, query).isNotEmpty;
-    }).toList();
+    if (_searchQuery.trim().isEmpty) return sales;
+    return sales
+        .where((sale) => matchSaleSearch(sale, _searchQuery) != null)
+        .toList();
   }
 
   List<Sale> _filterSalesByOptions(List<Sale> sales) {
@@ -2063,7 +2047,7 @@ class _SalesListScreenState extends State<SalesListScreen> {
                     });
                   },
                   decoration: InputDecoration(
-                    hintText: 'Search items, buyer, phone or bill no.',
+                    hintText: 'Search buyer and items — e.g. ramesh elbow 1',
                     prefixIcon: const Icon(Icons.search),
                     suffixIcon: _searchQuery.isNotEmpty
                         ? IconButton(
@@ -2518,7 +2502,7 @@ class _SalesListScreenState extends State<SalesListScreen> {
                     onConvertToEstimate: () => _showPrintOptions(sale, isEstimate: true),
                     onRecordPayment: () => _recordPayment(sale),
                     onShare: () => _showShareOptions(sale),
-                    matchedItems: saleItemsMatching(sale, _searchQuery),
+                    matchedItems: matchSaleSearch(sale, _searchQuery)?.items ?? const [],
                   ),
                   );
                 },
@@ -3319,28 +3303,6 @@ Future<void> showSaleDetailsDialog(BuildContext context, Sale sale) =>
       context: context,
       builder: (_) => _SaleDetailsDialog(sale: sale),
     );
-
-/// [sale]'s items matching a search on name or size, in bill order. Uses
-/// the size-aware product search ("elbow 1" is the 1 inch elbow), plus a
-/// plain text match. Empty for an empty query.
-List<SaleItem> saleItemsMatching(Sale sale, String query) {
-  final q = query.trim();
-  if (q.isEmpty) return const [];
-  final lower = q.toLowerCase();
-  final ranked = rankBySearch<SaleItem>(
-    sale.items,
-    q,
-    name: (i) => i.productName,
-    size: (i) => i.productSize,
-  ).toSet();
-  return [
-    for (final i in sale.items)
-      if (ranked.contains(i) ||
-          i.productName.toLowerCase().contains(lower) ||
-          i.productSize.toLowerCase().contains(lower))
-        i,
-  ];
-}
 
 /// Retail customers vs shopkeepers (wholesale or on a ledger), for the
 /// Sales list's filters.
