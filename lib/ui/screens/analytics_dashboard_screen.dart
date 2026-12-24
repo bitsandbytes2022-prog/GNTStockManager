@@ -494,93 +494,249 @@ class _ComparisonAnalyticsTabState extends State<_ComparisonAnalyticsTab> {
 }
 
 // Tab 3: Smart Low Stock
-class _LowStockTab extends StatelessWidget {
+class _LowStockTab extends StatefulWidget {
+  @override
+  State<_LowStockTab> createState() => _LowStockTabState();
+}
+
+/// Low-stock items, filterable by category and then subcategory, and
+/// grouped under category › subcategory headings.
+class _LowStockTabState extends State<_LowStockTab> {
   final FirebaseService _firebaseService = FirebaseService();
   final AnalyticsService _analyticsService = AnalyticsService();
+  late final Future<List<LowStockProduct>> _future = _firebaseService
+      .getCachedProducts()
+      .then(_analyticsService.getSmartLowStockProducts);
+
+  /// Null shows every category / subcategory.
+  String? _category;
+  String? _subcategory;
+
+  static const _noSub = 'Other';
+
+  String _subOf(LowStockProduct item) =>
+      (item.product.subcategory?.trim().isNotEmpty ?? false)
+          ? item.product.subcategory!.trim()
+          : _noSub;
+
+  Map<String, int> _counts(Iterable<String> keys) {
+    final counts = <String, int>{};
+    for (final k in keys) {
+      counts[k] = (counts[k] ?? 0) + 1;
+    }
+    return Map.fromEntries(counts.entries.toList()
+      ..sort((a, b) => a.key.toLowerCase().compareTo(b.key.toLowerCase())));
+  }
+
+  Widget _chip({
+    required String label,
+    required int count,
+    required bool selected,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: ChoiceChip(
+        label: Text('$label  $count'),
+        selected: selected,
+        showCheckmark: false,
+        selectedColor: color,
+        backgroundColor: Colors.white,
+        side: BorderSide(color: selected ? color : AppColors.border),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        labelStyle: TextStyle(
+          fontWeight: FontWeight.w600,
+          color: selected ? Colors.white : AppColors.text,
+        ),
+        onSelected: (_) => onTap(),
+      ),
+    );
+  }
+
+  Widget _chipRow(List<Widget> chips) => SizedBox(
+        height: 44,
+        child: ListView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          children: chips,
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<List<Product>>(
-      future: _firebaseService.getCachedProducts(),
+    return FutureBuilder<List<LowStockProduct>>(
+      future: _future,
       builder: (context, snapshot) {
         if (!snapshot.hasData) {
           return const _AnalyticsLoading();
         }
+        final all = snapshot.data!;
 
-        return FutureBuilder<List<LowStockProduct>>(
-          future: _analyticsService.getSmartLowStockProducts(snapshot.data!),
-          builder: (context, lowStockSnapshot) {
-            if (!lowStockSnapshot.hasData) {
-              return const _AnalyticsLoading();
-            }
-
-            final lowStockProducts = lowStockSnapshot.data!;
-
-            if (lowStockProducts.isEmpty) {
-              return Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.check_circle, size: 80, color: AppColors.green),
-                    const SizedBox(height: 16),
-                    Text(
-                      'All products well stocked! ✅',
-                      style: TextStyle(fontSize: 18, color: AppColors.textMuted),
-                    ),
-                  ],
-                ),
-              );
-            }
-
-            return Column(
+        if (all.isEmpty) {
+          return Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                // Info Banner
-                Container(
-                  margin: const EdgeInsets.all(16),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.blueTint,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: AppColors.blue),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.info_outline, color: AppColors.blue),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          'Showing items with 60%+ of stock sold',
-                          style: TextStyle(
-                            color: AppColors.navy,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                // Low Stock List
-                Expanded(
-                  child: ListView.builder(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    itemCount: lowStockProducts.length,
-                    itemBuilder: (context, index) {
-                      final item = lowStockProducts[index];
-                      return _LowStockCard(item: item);
-                    },
-                  ),
+                Icon(Icons.check_circle, size: 80, color: AppColors.green),
+                const SizedBox(height: 16),
+                Text(
+                  'All products well stocked! ✅',
+                  style: TextStyle(fontSize: 18, color: AppColors.textMuted),
                 ),
               ],
-            );
-          },
+            ),
+          );
+        }
+
+        final categoryCounts = _counts(all.map((i) => i.product.category));
+        // A category can vanish after a refresh — fall back to all.
+        final category =
+            categoryCounts.containsKey(_category) ? _category : null;
+        final inCategory = category == null
+            ? all
+            : all.where((i) => i.product.category == category).toList();
+        final subCounts =
+            category == null ? <String, int>{} : _counts(inCategory.map(_subOf));
+        final sub = subCounts.containsKey(_subcategory) ? _subcategory : null;
+        final shown = sub == null
+            ? inCategory
+            : inCategory.where((i) => _subOf(i) == sub).toList();
+
+        // Group: category › subcategory, most urgent first inside each.
+        final groups = <String, List<LowStockProduct>>{};
+        for (final item in shown) {
+          final key = '${item.product.category}\u0000${_subOf(item)}';
+          groups.putIfAbsent(key, () => []).add(item);
+        }
+        final keys = groups.keys.toList()
+          ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+
+        final rows = <Widget>[];
+        for (final key in keys) {
+          final parts = key.split('\u0000');
+          final color = AppColors.category(parts[0]);
+          rows.add(Padding(
+            padding: const EdgeInsets.fromLTRB(0, 12, 0, 8),
+            child: Row(
+              children: [
+                Container(
+                  width: 4,
+                  height: 18,
+                  decoration: BoxDecoration(
+                    color: color,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    parts[1] == _noSub
+                        ? parts[0].toUpperCase()
+                        : '${parts[0].toUpperCase()} › ${parts[1]}',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.navy,
+                    ),
+                  ),
+                ),
+                Text(
+                  '${groups[key]!.length} item${groups[key]!.length == 1 ? '' : 's'}',
+                  style: const TextStyle(
+                      fontSize: 12, color: AppColors.textMuted),
+                ),
+              ],
+            ),
+          ));
+          rows.addAll(groups[key]!.map((item) => _LowStockCard(item: item)));
+        }
+
+        return Column(
+          children: [
+            // Info Banner
+            Container(
+              margin: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.blueTint,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppColors.blue),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.info_outline, color: AppColors.blue),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Showing items with 60%+ of stock sold',
+                      style: TextStyle(
+                        color: AppColors.navy,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            // Category filter, then subcategory filter for the chosen one.
+            _chipRow([
+              _chip(
+                label: 'All',
+                count: all.length,
+                selected: category == null,
+                color: AppColors.blue,
+                onTap: () => setState(() {
+                  _category = null;
+                  _subcategory = null;
+                }),
+              ),
+              for (final e in categoryCounts.entries)
+                _chip(
+                  label: e.key.toUpperCase(),
+                  count: e.value,
+                  selected: category == e.key,
+                  color: AppColors.category(e.key),
+                  onTap: () => setState(() {
+                    _category = e.key;
+                    _subcategory = null;
+                  }),
+                ),
+            ]),
+            if (subCounts.length > 1 ||
+                (subCounts.length == 1 && !subCounts.containsKey(_noSub)))
+              _chipRow([
+                _chip(
+                  label: 'All ${category!.toUpperCase()}',
+                  count: inCategory.length,
+                  selected: sub == null,
+                  color: AppColors.category(category),
+                  onTap: () => setState(() => _subcategory = null),
+                ),
+                for (final e in subCounts.entries)
+                  _chip(
+                    label: e.key,
+                    count: e.value,
+                    selected: sub == e.key,
+                    color: AppColors.category(category),
+                    onTap: () => setState(() => _subcategory = e.key),
+                  ),
+              ]),
+
+            // Low Stock List, grouped
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                children: rows,
+              ),
+            ),
+          ],
         );
       },
     );
   }
 }
 
-// Tab 4: Payment Methods
 class _PaymentMethodTab extends StatelessWidget {
   final SalesService _salesService = SalesService();
   final AnalyticsService _analyticsService = AnalyticsService();

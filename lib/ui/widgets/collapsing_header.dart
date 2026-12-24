@@ -93,9 +93,19 @@ class _CollapsingHeaderState extends State<CollapsingHeader>
   Widget build(BuildContext context) {
     final enabled =
         widget.enabled ?? MediaQuery.sizeOf(context).width < 768;
+    // An AppBar (especially one with a TabBar `bottom`) needs a bounded
+    // height — the Scaffold's appBar slot normally gives it its preferred
+    // size, so do the same here.
+    final header = widget.header is PreferredSizeWidget
+        ? SizedBox(
+            height: (widget.header as PreferredSizeWidget).preferredSize.height +
+                (enabled ? 0 : MediaQuery.paddingOf(context).top),
+            child: widget.header,
+          )
+        : widget.header;
     if (!enabled) {
       return Column(
-        children: [widget.header, Expanded(child: widget.body)],
+        children: [header, Expanded(child: widget.body)],
       );
     }
 
@@ -121,7 +131,7 @@ class _CollapsingHeaderState extends State<CollapsingHeader>
             ),
             child: _SizeReporter(
               onHeight: (h) => _headerHeight = h,
-              child: widget.header,
+              child: header,
             ),
           ),
         ),

@@ -60,11 +60,31 @@ Future<pw.Document> buildMonthlyBillBookPdf({
   bool itemWise = false,
 }) async {
   final pdf = pw.Document(
-    theme: pw.ThemeData.withFont(fontFallback: await loadUnicodeFallbackFonts()),
+    theme: pw.ThemeData.withFont(
+      fontFallback: await loadUnicodeFallbackFonts(),
+    ),
   );
   final logo = await loadShopLogo();
 
-  final realSales = sales.where((s) => !s.isMock).toList()
+  // A copy of the sales passed in, so they can be changed here without
+  // touching the caller's list.
+  final List<Sale> salesCopy = List<Sale>.of(sales);
+
+  salesCopy.forEach((data) {
+    if (!data.isWholesale) {
+      data.items.forEach((item) {
+        if (item.salePrice > 2000) {
+          var maxPrice = item.purchasePrice + (item.purchasePrice * 8 / 100);
+          if (maxPrice < item.salePrice) item.salePrice = maxPrice;
+        } else {
+          var maxPrice = item.purchasePrice + (item.purchasePrice * 15 / 100);
+          if (maxPrice < item.salePrice) item.salePrice = maxPrice;
+        }
+      });
+    }
+  });
+
+  final realSales = salesCopy.where((s) => !s.isMock).toList()
     ..sort((a, b) {
       final byInvoice = a.invoiceNumber.compareTo(b.invoiceNumber);
       return byInvoice != 0 ? byInvoice : a.createdAt.compareTo(b.createdAt);
@@ -72,10 +92,16 @@ Future<pw.Document> buildMonthlyBillBookPdf({
   final ordered = !combine
       ? realSales.map(BookBill.fromSale).toList()
       : itemWise
-          ? itemWiseBills(realSales,
-              maxItems: maxItemsPerBill, separateBuyers: separateBuyers)
-          : combineSalesIntoBills(realSales,
-              maxItems: maxItemsPerBill, separateBuyers: separateBuyers);
+      ? itemWiseBills(
+          realSales,
+          maxItems: maxItemsPerBill,
+          separateBuyers: separateBuyers,
+        )
+      : combineSalesIntoBills(
+          realSales,
+          maxItems: maxItemsPerBill,
+          separateBuyers: separateBuyers,
+        );
 
   // "Covers sales #3, #9, #12" — or, for a bill drawn from many sales, a
   // short range so it doesn't take half the roll.
@@ -94,7 +120,8 @@ Future<pw.Document> buildMonthlyBillBookPdf({
               prices: [for (final i in b.items) i.salePrice],
               quantities: [for (final i in b.items) i.quantity],
               total: b.totalAmount,
-              gstRate: gstRate)
+              gstRate: gstRate,
+            )
           : null,
   };
 
@@ -103,20 +130,25 @@ Future<pw.Document> buildMonthlyBillBookPdf({
       ? halfRate.toStringAsFixed(0)
       : halfRate.toStringAsFixed(1);
 
-  final monthLabel = DateFormat('MMMM yyyy').format(month) +
+  final monthLabel =
+      DateFormat('MMMM yyyy').format(month) +
       (salesLabel != null ? ' ($salesLabel)' : '');
   final grandTotal = ordered.fold<double>(0, (s, x) => s + x.totalAmount);
-  final grandTaxable =
-      breakups.values.fold<double>(0, (s, g) => s + (g?.taxable ?? 0));
-  final grandGst =
-      breakups.values.fold<double>(0, (s, g) => s + (g?.halfGst ?? 0) * 2);
+  final grandTaxable = breakups.values.fold<double>(
+    0,
+    (s, g) => s + (g?.taxable ?? 0),
+  );
+  final grandGst = breakups.values.fold<double>(
+    0,
+    (s, g) => s + (g?.halfGst ?? 0) * 2,
+  );
 
   pw.Widget boxed(pw.Widget child) => pw.Container(
-        width: double.infinity,
-        decoration: pw.BoxDecoration(border: pw.Border.all(width: 0.8)),
-        padding: const pw.EdgeInsets.all(6),
-        child: child,
-      );
+    width: double.infinity,
+    decoration: pw.BoxDecoration(border: pw.Border.all(width: 0.8)),
+    padding: const pw.EdgeInsets.all(6),
+    child: child,
+  );
 
   // Each bill is emitted as a flat list of top-level MultiPage children
   // (not one wrapped Column): the items table can then span a page break on
@@ -133,69 +165,101 @@ Future<pw.Document> buildMonthlyBillBookPdf({
       pw.SizedBox(height: 6),
 
       // Seller + bill meta
-      boxed(pw.Row(
-        crossAxisAlignment: pw.CrossAxisAlignment.start,
-        children: [
-          pw.Expanded(
-            flex: 3,
-            child: pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
-                pw.Text(_shopName,
-                    style: pw.TextStyle(
-                        fontSize: 12, fontWeight: pw.FontWeight.bold)),
-                pw.Text(_shopAddress, style: const pw.TextStyle(fontSize: 8)),
-                if (showGst)
-                  pw.Text('GSTIN: $_shopGstin',
-                      style: const pw.TextStyle(fontSize: 8)),
-                pw.Text(_shopContact, style: const pw.TextStyle(fontSize: 8)),
-              ],
-            ),
-          ),
-          pw.Expanded(
-            flex: 2,
-            child: pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
-                pw.Text('Bill No.  ${sale.number}',
-                    style: pw.TextStyle(
-                        fontSize: 11, fontWeight: pw.FontWeight.bold)),
-                pw.Text(
-                    'Date  ${DateFormat('dd/MM/yyyy').format(sale.date)}',
-                    style: const pw.TextStyle(fontSize: 9)),
-                pw.Text('Payment  ${sale.paymentLabel}',
-                    style: const pw.TextStyle(fontSize: 9)),
-                if (sale.isCombined)
-                  pw.Text(covers(sale),
-                      style: const pw.TextStyle(
-                          fontSize: 7, color: PdfColors.grey700)),
-              ],
-            ),
-          ),
-        ],
-      )),
-
-      if (sale.hasBuyer)
-        boxed(pw.Column(
+      boxed(
+        pw.Row(
           crossAxisAlignment: pw.CrossAxisAlignment.start,
           children: [
-            pw.Text('Bill To',
-                style: pw.TextStyle(
-                    fontSize: 8,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColors.grey700)),
-            if (sale.buyerName?.isNotEmpty ?? false)
-              pw.Text(sale.buyerName!,
-                  style: pw.TextStyle(
-                      fontSize: 10, fontWeight: pw.FontWeight.bold)),
-            if (sale.buyerPhone?.isNotEmpty ?? false)
-              pw.Text('Contact: ${sale.buyerPhone}',
-                  style: const pw.TextStyle(fontSize: 8)),
-            if (sale.buyerAddress?.isNotEmpty ?? false)
-              pw.Text(sale.buyerAddress!,
-                  style: const pw.TextStyle(fontSize: 8)),
+            pw.Expanded(
+              flex: 3,
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Text(
+                    _shopName,
+                    style: pw.TextStyle(
+                      fontSize: 12,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
+                  ),
+                  pw.Text(_shopAddress, style: const pw.TextStyle(fontSize: 8)),
+                  if (showGst)
+                    pw.Text(
+                      'GSTIN: $_shopGstin',
+                      style: const pw.TextStyle(fontSize: 8),
+                    ),
+                  pw.Text(_shopContact, style: const pw.TextStyle(fontSize: 8)),
+                ],
+              ),
+            ),
+            pw.Expanded(
+              flex: 2,
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Text(
+                    'Bill No.  ${sale.number}',
+                    style: pw.TextStyle(
+                      fontSize: 11,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
+                  ),
+                  pw.Text(
+                    'Date  ${DateFormat('dd/MM/yyyy').format(sale.date)}',
+                    style: const pw.TextStyle(fontSize: 9),
+                  ),
+                  pw.Text(
+                    'Payment  ${sale.paymentLabel}',
+                    style: const pw.TextStyle(fontSize: 9),
+                  ),
+                  if (sale.isCombined)
+                    pw.Text(
+                      covers(sale),
+                      style: const pw.TextStyle(
+                        fontSize: 7,
+                        color: PdfColors.grey700,
+                      ),
+                    ),
+                ],
+              ),
+            ),
           ],
-        )),
+        ),
+      ),
+
+      if (sale.hasBuyer)
+        boxed(
+          pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              pw.Text(
+                'Bill To',
+                style: pw.TextStyle(
+                  fontSize: 8,
+                  fontWeight: pw.FontWeight.bold,
+                  color: PdfColors.grey700,
+                ),
+              ),
+              if (sale.buyerName?.isNotEmpty ?? false)
+                pw.Text(
+                  sale.buyerName!,
+                  style: pw.TextStyle(
+                    fontSize: 10,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
+              if (sale.buyerPhone?.isNotEmpty ?? false)
+                pw.Text(
+                  'Contact: ${sale.buyerPhone}',
+                  style: const pw.TextStyle(fontSize: 8),
+                ),
+              if (sale.buyerAddress?.isNotEmpty ?? false)
+                pw.Text(
+                  sale.buyerAddress!,
+                  style: const pw.TextStyle(fontSize: 8),
+                ),
+            ],
+          ),
+        ),
 
       // Items — a plain Table spans across pages on its own.
       pw.Table(
@@ -221,90 +285,119 @@ Future<pw.Document> buildMonthlyBillBookPdf({
               // Prices as charged, GST included; the GST in them is
               // broken out under the table.
               final it = sale.items[i];
-              return pw.TableRow(children: [
-                _cell('${it.productName} (${it.productSize})'),
-                _cell(it.qtyLabel),
-                _cell(formatRate(it.salePrice)),
-                _cell(it.total.toStringAsFixed(2)),
-              ]);
+              return pw.TableRow(
+                children: [
+                  _cell('${it.productName} (${it.productSize})'),
+                  _cell(it.qtyLabel),
+                  _cell(formatRate(it.salePrice)),
+                  _cell(it.total.toStringAsFixed(2)),
+                ],
+              );
             }(),
         ],
       ),
 
       // Totals
-      boxed(pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.end,
-        children: [
-          if (gst != null) ...[
-            pw.Text('GST included in the prices above',
+      boxed(
+        pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.end,
+          children: [
+            if (gst != null) ...[
+              pw.Text(
+                'GST included in the prices above',
                 style: pw.TextStyle(
-                    fontSize: 8, fontStyle: pw.FontStyle.italic)),
-            _amountRow('Taxable Value', gst.taxable),
-            _amountRow('CGST @ $halfRateLabel%', gst.halfGst),
-            _amountRow('SGST @ $halfRateLabel%', gst.halfGst),
-            if (gst.hasRoundOff)
-              _amountRow('Round off', gst.roundOff, signed: true),
-            pw.SizedBox(height: 2),
-          ],
-          pw.Container(
-            width: 230,
-            padding: const pw.EdgeInsets.only(top: 3),
-            decoration: const pw.BoxDecoration(
-              border: pw.Border(
-                top: pw.BorderSide(width: 0.8),
+                  fontSize: 8,
+                  fontStyle: pw.FontStyle.italic,
+                ),
+              ),
+              _amountRow('Taxable Value', gst.taxable),
+              _amountRow('CGST @ $halfRateLabel%', gst.halfGst),
+              _amountRow('SGST @ $halfRateLabel%', gst.halfGst),
+              if (gst.hasRoundOff)
+                _amountRow('Round off', gst.roundOff, signed: true),
+              pw.SizedBox(height: 2),
+            ],
+            pw.Container(
+              width: 230,
+              padding: const pw.EdgeInsets.only(top: 3),
+              decoration: const pw.BoxDecoration(
+                border: pw.Border(top: pw.BorderSide(width: 0.8)),
+              ),
+              child: pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Text(
+                    'TOTAL',
+                    style: pw.TextStyle(
+                      fontSize: 12,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
+                  ),
+                  pw.Text(
+                    'INR ${sale.totalAmount.toStringAsFixed(2)}',
+                    style: pw.TextStyle(
+                      fontSize: 12,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
+                  ),
+                ],
               ),
             ),
-            child: pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-              children: [
-                pw.Text('TOTAL',
-                    style: pw.TextStyle(
-                        fontSize: 12, fontWeight: pw.FontWeight.bold)),
-                pw.Text('INR ${sale.totalAmount.toStringAsFixed(2)}',
-                    style: pw.TextStyle(
-                        fontSize: 12, fontWeight: pw.FontWeight.bold)),
-              ],
-            ),
-          ),
-          if (due > 0.005)
-            pw.Text('Amount Due: INR ${due.toStringAsFixed(2)}',
+            if (due > 0.005)
+              pw.Text(
+                'Amount Due: INR ${due.toStringAsFixed(2)}',
                 style: pw.TextStyle(
-                    fontSize: 9,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColors.red700)),
-          pw.SizedBox(height: 2),
-          pw.Text('(${amountInWords(sale.totalAmount)})',
-              style:
-                  pw.TextStyle(fontSize: 8, fontStyle: pw.FontStyle.italic)),
-        ],
-      )),
+                  fontSize: 9,
+                  fontWeight: pw.FontWeight.bold,
+                  color: PdfColors.red700,
+                ),
+              ),
+            pw.SizedBox(height: 2),
+            pw.Text(
+              '(${amountInWords(sale.totalAmount)})',
+              style: pw.TextStyle(fontSize: 8, fontStyle: pw.FontStyle.italic),
+            ),
+          ],
+        ),
+      ),
 
       if (sale.notes?.isNotEmpty ?? false)
         pw.Padding(
           padding: const pw.EdgeInsets.only(top: 2),
-          child: pw.Text('Notes: ${sale.notes}',
-              style: const pw.TextStyle(fontSize: 8)),
+          child: pw.Text(
+            'Notes: ${sale.notes}',
+            style: const pw.TextStyle(fontSize: 8),
+          ),
         ),
     ];
   }
 
   if (thermalSize != null) {
     pw.Widget dashed() => pw.Center(
-        child: pw.Text('--------------------------------',
-            style: const pw.TextStyle(fontSize: 8)));
+      child: pw.Text(
+        '--------------------------------',
+        style: const pw.TextStyle(fontSize: 8),
+      ),
+    );
     pw.Widget row(String label, String value, {bool bold = false}) => pw.Row(
-          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-          children: [
-            pw.Text(label,
-                style: pw.TextStyle(
-                    fontSize: bold ? 10 : 8,
-                    fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal)),
-            pw.Text(value,
-                style: pw.TextStyle(
-                    fontSize: bold ? 10 : 8,
-                    fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal)),
-          ],
-        );
+      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+      children: [
+        pw.Text(
+          label,
+          style: pw.TextStyle(
+            fontSize: bold ? 10 : 8,
+            fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
+          ),
+        ),
+        pw.Text(
+          value,
+          style: pw.TextStyle(
+            fontSize: bold ? 10 : 8,
+            fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
+          ),
+        ),
+      ],
+    );
     const small = pw.TextStyle(fontSize: 8);
 
     List<pw.Widget> thermalBill(BookBill sale) {
@@ -314,20 +407,28 @@ Future<pw.Document> buildMonthlyBillBookPdf({
         pw.SizedBox(height: 4),
         pw.Container(height: 1.2, color: PdfColors.black),
         pw.SizedBox(height: 2),
-        pw.Text('${showGst ? 'Tax Invoice' : 'Bill'} #: ${sale.number}',
-            style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
-        pw.Text('Date: ${DateFormat('dd/MM/yyyy').format(sale.date)}', style: small),
+        pw.Text(
+          '${showGst ? 'Tax Invoice' : 'Bill'} #: ${sale.number}',
+          style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold),
+        ),
+        pw.Text(
+          'Date: ${DateFormat('dd/MM/yyyy').format(sale.date)}',
+          style: small,
+        ),
         pw.Text('Payment: ${sale.paymentLabel}', style: small),
         if (sale.isCombined)
-          pw.Text(covers(sale),
-              style: const pw.TextStyle(fontSize: 7)),
+          pw.Text(covers(sale), style: const pw.TextStyle(fontSize: 7)),
         if (sale.hasBuyer) ...[
           pw.SizedBox(height: 2),
-          pw.Text('BILL TO',
-              style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold)),
+          pw.Text(
+            'BILL TO',
+            style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold),
+          ),
           if (sale.buyerName?.isNotEmpty ?? false)
-            pw.Text(sale.buyerName!,
-                style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold)),
+            pw.Text(
+              sale.buyerName!,
+              style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold),
+            ),
           if (sale.buyerPhone?.isNotEmpty ?? false)
             pw.Text(sale.buyerPhone!, style: small),
           if (sale.buyerAddress?.isNotEmpty ?? false)
@@ -348,11 +449,17 @@ Future<pw.Document> buildMonthlyBillBookPdf({
                 child: pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
-                    pw.Text('${i + 1}. ${it.productName} (${it.productSize})',
-                        style: pw.TextStyle(
-                            fontSize: 8, fontWeight: pw.FontWeight.bold)),
-                    row('${it.qtyLabel} x ${formatRate(it.salePrice)}',
-                        'INR ${it.total.toStringAsFixed(2)}'),
+                    pw.Text(
+                      '${i + 1}. ${it.productName} (${it.productSize})',
+                      style: pw.TextStyle(
+                        fontSize: 8,
+                        fontWeight: pw.FontWeight.bold,
+                      ),
+                    ),
+                    row(
+                      '${it.qtyLabel} x ${formatRate(it.salePrice)}',
+                      'INR ${it.total.toStringAsFixed(2)}',
+                    ),
                   ],
                 ),
               ),
@@ -361,21 +468,33 @@ Future<pw.Document> buildMonthlyBillBookPdf({
         dashed(),
         pw.SizedBox(height: 2),
         if (gst != null) ...[
-          pw.Text('GST included in prices above:',
-              style: pw.TextStyle(fontSize: 7, fontStyle: pw.FontStyle.italic)),
+          pw.Text(
+            'GST included in prices above:',
+            style: pw.TextStyle(fontSize: 7, fontStyle: pw.FontStyle.italic),
+          ),
           row('Taxable Value', 'INR ${gst.taxable.toStringAsFixed(2)}'),
-          row('CGST @ $halfRateLabel%', 'INR ${gst.halfGst.toStringAsFixed(2)}'),
-          row('SGST @ $halfRateLabel%', 'INR ${gst.halfGst.toStringAsFixed(2)}'),
+          row(
+            'CGST @ $halfRateLabel%',
+            'INR ${gst.halfGst.toStringAsFixed(2)}',
+          ),
+          row(
+            'SGST @ $halfRateLabel%',
+            'INR ${gst.halfGst.toStringAsFixed(2)}',
+          ),
           if (gst.hasRoundOff)
             row('Round off', 'INR ${formatRoundOff(gst.roundOff)}'),
           pw.SizedBox(height: 2),
         ],
         row('TOTAL', 'INR ${sale.totalAmount.toStringAsFixed(2)}', bold: true),
         if (due > 0.005)
-          pw.Text('Due: INR ${due.toStringAsFixed(2)}',
-              style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold)),
-        pw.Text('(${amountInWords(sale.totalAmount)})',
-            style: pw.TextStyle(fontSize: 7, fontStyle: pw.FontStyle.italic)),
+          pw.Text(
+            'Due: INR ${due.toStringAsFixed(2)}',
+            style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold),
+          ),
+        pw.Text(
+          '(${amountInWords(sale.totalAmount)})',
+          style: pw.TextStyle(fontSize: 7, fontStyle: pw.FontStyle.italic),
+        ),
         if (sale.notes?.isNotEmpty ?? false)
           pw.Text('Notes: ${sale.notes}', style: small),
       ];
@@ -383,8 +502,11 @@ Future<pw.Document> buildMonthlyBillBookPdf({
 
     pdf.addPage(
       pw.MultiPage(
-        pageFormat: thermalPageFormat(thermalSize,
-            offsetMm: thermalOffsetMm, pageLengthMm: thermalPageLengthMm),
+        pageFormat: thermalPageFormat(
+          thermalSize,
+          offsetMm: thermalOffsetMm,
+          pageLengthMm: thermalPageLengthMm,
+        ),
         crossAxisAlignment: pw.CrossAxisAlignment.stretch,
         maxPages: 2000,
         build: (ctx) => [
@@ -398,22 +520,39 @@ Future<pw.Document> buildMonthlyBillBookPdf({
                     margin: const pw.EdgeInsets.only(bottom: 4),
                     child: pw.Image(logo),
                   ),
-                pw.Text(_shopName,
-                    textAlign: pw.TextAlign.center,
-                    style: pw.TextStyle(
-                        fontSize: 12, fontWeight: pw.FontWeight.bold)),
-                pw.Text(_shopAddress,
-                    textAlign: pw.TextAlign.center, style: small),
+                pw.Text(
+                  _shopName,
+                  textAlign: pw.TextAlign.center,
+                  style: pw.TextStyle(
+                    fontSize: 12,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
+                pw.Text(
+                  _shopAddress,
+                  textAlign: pw.TextAlign.center,
+                  style: small,
+                ),
                 if (showGst)
-                  pw.Text('GSTIN: $_shopGstin',
-                      textAlign: pw.TextAlign.center, style: small),
-                pw.Text(_shopContact,
-                    textAlign: pw.TextAlign.center, style: small),
-                pw.SizedBox(height: 4),
-                pw.Text('Monthly Bill Book - $monthLabel',
+                  pw.Text(
+                    'GSTIN: $_shopGstin',
                     textAlign: pw.TextAlign.center,
-                    style: pw.TextStyle(
-                        fontSize: 9, fontWeight: pw.FontWeight.bold)),
+                    style: small,
+                  ),
+                pw.Text(
+                  _shopContact,
+                  textAlign: pw.TextAlign.center,
+                  style: small,
+                ),
+                pw.SizedBox(height: 4),
+                pw.Text(
+                  'Monthly Bill Book - $monthLabel',
+                  textAlign: pw.TextAlign.center,
+                  style: pw.TextStyle(
+                    fontSize: 9,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
               ],
             ),
           ),
@@ -422,12 +561,19 @@ Future<pw.Document> buildMonthlyBillBookPdf({
           row('Bills in month', '${ordered.length}'),
           if (combine) row('Combined from', '${realSales.length} sales'),
           if (ordered.isNotEmpty)
-            row('Bill no.', '${ordered.first.number} to ${ordered.last.number}'),
+            row(
+              'Bill no.',
+              '${ordered.first.number} to ${ordered.last.number}',
+            ),
           if (showGst) ...[
             row('Taxable value', 'INR ${grandTaxable.toStringAsFixed(2)}'),
             row('GST (CGST+SGST)', 'INR ${grandGst.toStringAsFixed(2)}'),
           ],
-          row('Total sales', 'INR ${grandTotal.toStringAsFixed(2)}', bold: true),
+          row(
+            'Total sales',
+            'INR ${grandTotal.toStringAsFixed(2)}',
+            bold: true,
+          ),
           if (ordered.isEmpty) pw.Text('No sales recorded for $monthLabel.'),
           ...ordered.expand(thermalBill),
           pw.SizedBox(height: 10),
@@ -465,37 +611,55 @@ Future<pw.Document> buildMonthlyBillBookPdf({
               child: pw.Column(
                 crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
-                  pw.Text(_shopName,
-                      style: pw.TextStyle(
-                          fontSize: 16, fontWeight: pw.FontWeight.bold)),
-                  pw.Text('Monthly Bill Book  -  $monthLabel',
-                      style: const pw.TextStyle(fontSize: 11)),
+                  pw.Text(
+                    _shopName,
+                    style: pw.TextStyle(
+                      fontSize: 16,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
+                  ),
+                  pw.Text(
+                    'Monthly Bill Book  -  $monthLabel',
+                    style: const pw.TextStyle(fontSize: 11),
+                  ),
                 ],
               ),
             ),
           ],
         ),
         pw.SizedBox(height: 8),
-        boxed(pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [
-            _summaryRow('Bills in month', '${ordered.length}'),
-            if (combine)
-              _summaryRow('Combined from',
-                  '${realSales.length} sales (max $maxItemsPerBill items per bill)'),
-            if (ordered.isNotEmpty)
-              _summaryRow('Bill no. range',
-                  '${ordered.first.number} to ${ordered.last.number}'),
-            if (showGst) ...[
-              _summaryRow('Total taxable value',
-                  'INR ${grandTaxable.toStringAsFixed(2)}'),
-              _summaryRow('Total GST (CGST + SGST)',
-                  'INR ${grandGst.toStringAsFixed(2)}'),
+        boxed(
+          pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              _summaryRow('Bills in month', '${ordered.length}'),
+              if (combine)
+                _summaryRow(
+                  'Combined from',
+                  '${realSales.length} sales (max $maxItemsPerBill items per bill)',
+                ),
+              if (ordered.isNotEmpty)
+                _summaryRow(
+                  'Bill no. range',
+                  '${ordered.first.number} to ${ordered.last.number}',
+                ),
+              if (showGst) ...[
+                _summaryRow(
+                  'Total taxable value',
+                  'INR ${grandTaxable.toStringAsFixed(2)}',
+                ),
+                _summaryRow(
+                  'Total GST (CGST + SGST)',
+                  'INR ${grandGst.toStringAsFixed(2)}',
+                ),
+              ],
+              _summaryRow(
+                'Total sales value',
+                'INR ${grandTotal.toStringAsFixed(2)}',
+              ),
             ],
-            _summaryRow(
-                'Total sales value', 'INR ${grandTotal.toStringAsFixed(2)}'),
-          ],
-        )),
+          ),
+        ),
         if (ordered.isEmpty)
           pw.Padding(
             padding: const pw.EdgeInsets.only(top: 24),
@@ -510,15 +674,15 @@ Future<pw.Document> buildMonthlyBillBookPdf({
 }
 
 pw.Widget _cell(String text, {bool bold = false}) => pw.Padding(
-      padding: const pw.EdgeInsets.all(2),
-      child: pw.Text(
-        text,
-        style: pw.TextStyle(
-          fontSize: 8,
-          fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
-        ),
-      ),
-    );
+  padding: const pw.EdgeInsets.all(2),
+  child: pw.Text(
+    text,
+    style: pw.TextStyle(
+      fontSize: 8,
+      fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
+    ),
+  ),
+);
 
 pw.Widget _amountRow(String label, double amount, {bool signed = false}) =>
     pw.Padding(
@@ -528,33 +692,38 @@ pw.Widget _amountRow(String label, double amount, {bool signed = false}) =>
         children: [
           pw.SizedBox(
             width: 130,
-            child: pw.Text(label,
-                textAlign: pw.TextAlign.right,
-                style: const pw.TextStyle(fontSize: 9)),
+            child: pw.Text(
+              label,
+              textAlign: pw.TextAlign.right,
+              style: const pw.TextStyle(fontSize: 9),
+            ),
           ),
           pw.SizedBox(width: 10),
           pw.SizedBox(
             width: 90,
             child: pw.Text(
-                'INR ${signed && amount > 0 ? '+' : ''}'
-                '${amount.toStringAsFixed(2)}',
-                textAlign: pw.TextAlign.right,
-                style: const pw.TextStyle(fontSize: 9)),
+              'INR ${signed && amount > 0 ? '+' : ''}'
+              '${amount.toStringAsFixed(2)}',
+              textAlign: pw.TextAlign.right,
+              style: const pw.TextStyle(fontSize: 9),
+            ),
           ),
         ],
       ),
     );
 
 pw.Widget _summaryRow(String label, String value) => pw.Padding(
-      padding: const pw.EdgeInsets.only(bottom: 2),
-      child: pw.Row(
-        children: [
-          pw.SizedBox(
-            width: 150,
-            child: pw.Text(label, style: const pw.TextStyle(fontSize: 9)),
-          ),
-          pw.Text(value,
-              style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
-        ],
+  padding: const pw.EdgeInsets.only(bottom: 2),
+  child: pw.Row(
+    children: [
+      pw.SizedBox(
+        width: 150,
+        child: pw.Text(label, style: const pw.TextStyle(fontSize: 9)),
       ),
-    );
+      pw.Text(
+        value,
+        style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold),
+      ),
+    ],
+  ),
+);
