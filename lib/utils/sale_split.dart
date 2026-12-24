@@ -46,7 +46,7 @@ SaleSplit splitSaleLines(List<SaleItem> items, Map<int, double> moveQty) {
         final units = item.stockUnits;
         if (units == null) return null;
         final part = units * qty / item.quantity;
-        return item.isPerFoot ? part.roundToDouble() : roundQty(part);
+        return item.isWholeUnitLoose ? part.roundToDouble() : roundQty(part);
       }
 
       final movedUnits = share(q);

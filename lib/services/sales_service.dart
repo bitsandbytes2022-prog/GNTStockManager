@@ -268,7 +268,7 @@ class SalesService {
           // fractional KG lines) restore exactly what came back.
           final double restoreUnits = item.quantity <= 0
               ? 0
-              : item.isPerFoot
+              : item.isWholeUnitLoose
                   ? (item.effectiveStockUnits * returnQty / item.quantity)
                       .roundToDouble()
                   : roundQty(item.effectiveStockUnits * returnQty / item.quantity);
@@ -378,6 +378,18 @@ class SalesService {
         .limit(limit)
         .get();
 
+    return snapshot.docs.map((doc) => doc.data()).toList();
+  }
+
+  /// Returns processed from [start] (inclusive) to [end] (exclusive), for
+  /// the day-end summary's refunds.
+  Future<List<Map<String, dynamic>>> getReturnsBetween(
+      DateTime start, DateTime end) async {
+    final snapshot = await _firestore
+        .collection(_returnsCollection)
+        .where('returnDate', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+        .where('returnDate', isLessThan: Timestamp.fromDate(end))
+        .get();
     return snapshot.docs.map((doc) => doc.data()).toList();
   }
 

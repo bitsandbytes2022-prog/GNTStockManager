@@ -27,6 +27,8 @@ import 'package:inventory_manager/ui/screens/return_items_screen.dart';
 
 import 'edit_sales_screen.dart';
 import '../../utils/quantity.dart';
+import '../../utils/product_search.dart';
+import '../../utils/bill_share.dart';
 import 'credit_sales_screen.dart';
 
 enum TimeSpan {
@@ -61,6 +63,21 @@ class _SalesListScreenState extends State<SalesListScreen> {
   DateTime? _customEndDate;
   String _searchQuery = '';
   bool _creditDueOnly = false;
+
+  // Filters sheet: payment methods (any of), retail/shopkeeper, and the
+  // plumber/painter who brought the sale. Empty/null means no filter.
+  Set<PaymentMethod> _methodFilter = {};
+  _SaleKind? _kindFilter;
+  String? _referrerFilter;
+
+  /// Every sale last loaded, before any filter — for the day summary and
+  /// the filter sheet's plumber/painter list.
+  List<Sale> _allLoadedSales = [];
+
+  int get _activeFilterCount =>
+      (_methodFilter.isNotEmpty ? 1 : 0) +
+      (_kindFilter != null ? 1 : 0) +
+      (_referrerFilter != null ? 1 : 0);
 
   // Merge-sales selection mode. `_lastLoadedSales` is refreshed (without
   // setState) every time `_buildSalesContent` builds, so the merge action
@@ -131,11 +148,11 @@ class _SalesListScreenState extends State<SalesListScreen> {
   // RESPONSIVE GRID CONFIGURATION
   // ==========================================
 
-  Future<void> _editSale(Sale sale) async {
+  Future<void> _editSale(Sale sale, {int? itemIndex}) async {
     final result = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-        builder: (_) => EditSaleScreen(sale: sale),
+        builder: (_) => EditSaleScreen(sale: sale, editItemIndex: itemIndex),
       ),
     );
 
@@ -332,11 +349,11 @@ class _SalesListScreenState extends State<SalesListScreen> {
     }
   }
 
-  Future<void> _returnItems(Sale sale) async {
+  Future<void> _returnItems(Sale sale, {SaleItem? focusItem}) async {
     final result = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-        builder: (_) => ReturnItemsScreen(sale: sale),
+        builder: (_) => ReturnItemsScreen(sale: sale, focusItem: focusItem),
       ),
     );
 
@@ -487,9 +504,225 @@ class _SalesListScreenState extends State<SalesListScreen> {
   }
 
   Future<void> _showSaleDetails(Sale sale) async {
+    // Opened from a product search, the bill starts filtered to what was
+    // searched — unless it matched on the buyer, not an item.
+    final query = _searchQuery.trim();
+    final byItem = saleItemsMatching(sale, query).isNotEmpty;
     await showDialog(
       context: context,
-      builder: (context) => _SaleDetailsDialog(sale: sale),
+      builder: (context) => _SaleDetailsDialog(
+        sale: sale,
+        initialQuery: byItem ? query : '',
+        onEditItem: (index) => _editSale(sale, itemIndex: index),
+        onReturnItem: (item) => _returnItems(sale, focusItem: item),
+        onSharePdf: () => _sharePdf(sale),
+        onWhatsApp: () => _sendOnWhatsApp(sale),
+      ),
+    );
+  }
+
+  /// Share the A4 invoice PDF through the phone's share sheet (WhatsApp,
+  /// email…); on web it downloads.
+  Future<void> _sharePdf(Sale sale) async {
+    try {
+      final showBankDetails = await SettingsService().getShowBankDetails();
+      final pdf =
+          await _generateInvoicePdf(sale, showBankDetails: showBankDetails);
+      await Printing.sharePdf(
+        bytes: await pdf.save(),
+        filename: 'Invoice-${sale.invoiceNumber}.pdf',
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not share the bill: $e'),
+            backgroundColor: Colors.red,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _sendOnWhatsApp(Sale sale) => sendBillOnWhatsApp(context, sale);
+
+  Future<void> _showShareOptions(Sale sale) async {
+    await showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Text('Share Bill',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            ),
+            ListTile(
+              leading: const Icon(Icons.chat, color: Color(0xFF25D366)),
+              title: const Text('Send on WhatsApp'),
+              subtitle: Text(sale.buyerPhone?.isNotEmpty ?? false
+                  ? 'Bill as a message to ${sale.buyerPhone}'
+                  : 'Bill as a message — pick the contact in WhatsApp'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _sendOnWhatsApp(sale);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.picture_as_pdf_outlined,
+                  color: AppColors.blue),
+              title: const Text('Share PDF'),
+              subtitle: const Text('Invoice PDF to WhatsApp, email…'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _sharePdf(sale);
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showDaySummary() {
+    showDialog(
+      context: context,
+      builder: (_) => _DaySummaryDialog(sales: _allLoadedSales),
+    );
+  }
+
+  Future<void> _showFiltersSheet() async {
+    final referrers = {
+      for (final s in _allLoadedSales)
+        if (s.referrerName?.trim().isNotEmpty ?? false) s.referrerName!.trim()
+    }.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheet) {
+          void update(VoidCallback f) {
+            setSheet(f);
+            setState(() {});
+          }
+
+          Widget heading(String t) => Padding(
+                padding: const EdgeInsets.only(top: 16, bottom: 8),
+                child: Text(t,
+                    style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textMuted)),
+              );
+
+          return SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      const Text('Filters',
+                          style: TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.bold)),
+                      const Spacer(),
+                      if (_activeFilterCount > 0)
+                        TextButton(
+                          onPressed: () => update(() {
+                            _methodFilter = {};
+                            _kindFilter = null;
+                            _referrerFilter = null;
+                          }),
+                          child: const Text('Clear all'),
+                        ),
+                    ],
+                  ),
+                  heading('PAYMENT'),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final m in PaymentMethod.values)
+                        FilterChip(
+                          label: Text(m.label),
+                          selected: _methodFilter.contains(m),
+                          onSelected: (on) => update(() {
+                            _methodFilter = {..._methodFilter};
+                            on ? _methodFilter.add(m) : _methodFilter.remove(m);
+                          }),
+                        ),
+                    ],
+                  ),
+                  heading('CUSTOMER'),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('All'),
+                        selected: _kindFilter == null,
+                        onSelected: (_) => update(() => _kindFilter = null),
+                      ),
+                      for (final k in _SaleKind.values)
+                        ChoiceChip(
+                          label: Text(k.label),
+                          selected: _kindFilter == k,
+                          onSelected: (_) => update(() => _kindFilter = k),
+                        ),
+                    ],
+                  ),
+                  heading('PLUMBER / PAINTER'),
+                  if (referrers.isEmpty)
+                    const Text('No sales with a plumber or painter yet',
+                        style: TextStyle(
+                            fontSize: 13, color: AppColors.textMuted))
+                  else
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('Any'),
+                          selected: _referrerFilter == null,
+                          onSelected: (_) =>
+                              update(() => _referrerFilter = null),
+                        ),
+                        for (final r in referrers)
+                          ChoiceChip(
+                            avatar: const Icon(Icons.handyman, size: 16),
+                            label: Text(r),
+                            selected: _referrerFilter == r,
+                            onSelected: (_) =>
+                                update(() => _referrerFilter = r),
+                          ),
+                      ],
+                    ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(sheetContext),
+                      child: const Text('Done'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 
@@ -1516,8 +1749,16 @@ class _SalesListScreenState extends State<SalesListScreen> {
   List<Sale> _filterSalesBySearch(List<Sale> sales) {
     if (_searchQuery.isEmpty) return sales;
 
-    final query = _searchQuery.toLowerCase();
+    final query = _searchQuery.trim().toLowerCase();
+    if (query.isEmpty) return sales;
+    final digits = query.replaceAll(RegExp(r'[^0-9]'), '');
+    final billNo = RegExp(r'^#?\d+$').hasMatch(query) ? int.tryParse(digits) : null;
     return sales.where((sale) {
+      if (billNo != null && sale.invoiceNumber == billNo) return true;
+      if (digits.length >= 4 &&
+          (sale.buyerPhone ?? '').replaceAll(RegExp(r'\D'), '').contains(digits)) {
+        return true;
+      }
       if (sale.buyerName != null &&
           sale.buyerName!.toLowerCase().contains(query)) {
         return true;
@@ -1526,10 +1767,26 @@ class _SalesListScreenState extends State<SalesListScreen> {
           sale.referrerName!.toLowerCase().contains(query)) {
         return true;
       }
-      // Check if any item in the sale contains the search query
-      return sale.items.any((item) =>
-          item.productName.toLowerCase().contains(query) ||
-          item.productSize.toLowerCase().contains(query));
+      return saleItemsMatching(sale, query).isNotEmpty;
+    }).toList();
+  }
+
+  List<Sale> _filterSalesByOptions(List<Sale> sales) {
+    if (_activeFilterCount == 0) return sales;
+    return sales.where((sale) {
+      if (_methodFilter.isNotEmpty &&
+          !_methodFilter.contains(sale.paymentMethod)) {
+        return false;
+      }
+      if (_kindFilter == _SaleKind.retail && sale.isShopkeeperSale) return false;
+      if (_kindFilter == _SaleKind.shopkeeper && !sale.isShopkeeperSale) {
+        return false;
+      }
+      if (_referrerFilter != null &&
+          sale.referrerName?.trim() != _referrerFilter) {
+        return false;
+      }
+      return true;
     }).toList();
   }
 
@@ -1806,7 +2063,7 @@ class _SalesListScreenState extends State<SalesListScreen> {
                     });
                   },
                   decoration: InputDecoration(
-                    hintText: 'Search products or buyer name...',
+                    hintText: 'Search items, buyer, phone or bill no.',
                     prefixIcon: const Icon(Icons.search),
                     suffixIcon: _searchQuery.isNotEmpty
                         ? IconButton(
@@ -1836,9 +2093,11 @@ class _SalesListScreenState extends State<SalesListScreen> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: FilterChip(
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                  FilterChip(
                     label: const Text('Credit due'),
                     avatar: Icon(
                       Icons.schedule,
@@ -1861,6 +2120,49 @@ class _SalesListScreenState extends State<SalesListScreen> {
                       setState(() => _creditDueOnly = value);
                     },
                   ),
+                  FilterChip(
+                    label: Text(_activeFilterCount > 0
+                        ? 'Filters · $_activeFilterCount'
+                        : 'Filters'),
+                    avatar: Icon(
+                      Icons.tune,
+                      size: 18,
+                      color: _activeFilterCount > 0
+                          ? Colors.white
+                          : AppColors.blue,
+                    ),
+                    selected: _activeFilterCount > 0,
+                    showCheckmark: false,
+                    backgroundColor: Colors.white,
+                    selectedColor: AppColors.blue,
+                    side: BorderSide.none,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    labelStyle: TextStyle(
+                      color: _activeFilterCount > 0
+                          ? Colors.white
+                          : AppColors.text,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    onSelected: (_) => _showFiltersSheet(),
+                  ),
+                  ActionChip(
+                    label: const Text('Day summary'),
+                    avatar: const Icon(Icons.point_of_sale,
+                        size: 18, color: AppColors.green),
+                    backgroundColor: Colors.white,
+                    side: BorderSide.none,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    labelStyle: const TextStyle(
+                      color: AppColors.text,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    onPressed: _showDaySummary,
+                  ),
+                  ],
                 ),
               ],
             ),
@@ -1939,9 +2241,11 @@ class _SalesListScreenState extends State<SalesListScreen> {
           return _buildLoadingSkeleton();
         }
 
-        var filteredSales = _filterSalesByDateRange(snapshot.data ?? []);
+        _allLoadedSales = snapshot.data ?? [];
+        var filteredSales = _filterSalesByDateRange(_allLoadedSales);
         filteredSales = _filterSalesBySearch(filteredSales);
         filteredSales = _filterSalesByCreditDue(filteredSales);
+        filteredSales = _filterSalesByOptions(filteredSales);
         return _buildSalesContent(filteredSales);
       },
     );
@@ -1959,9 +2263,11 @@ class _SalesListScreenState extends State<SalesListScreen> {
           return _buildLoadingSkeleton();
         }
 
-        var filteredSales = _filterSalesByDateRange(snapshot.data ?? []);
+        _allLoadedSales = snapshot.data ?? [];
+        var filteredSales = _filterSalesByDateRange(_allLoadedSales);
         filteredSales = _filterSalesBySearch(filteredSales);
         filteredSales = _filterSalesByCreditDue(filteredSales);
+        filteredSales = _filterSalesByOptions(filteredSales);
         return _buildSalesContent(filteredSales);
       },
     );
@@ -2052,7 +2358,9 @@ class _SalesListScreenState extends State<SalesListScreen> {
             Text(
               _searchQuery.isNotEmpty
                   ? 'No sales found for "$_searchQuery"'
-                  : 'No sales yet',
+                  : _activeFilterCount > 0 || _creditDueOnly
+                      ? 'No sales match the filters'
+                      : 'No sales yet',
               style: const TextStyle(
                 fontSize: 18,
                 color: AppColors.navy,
@@ -2064,6 +2372,18 @@ class _SalesListScreenState extends State<SalesListScreen> {
               Text(
                 'Try searching for a different product',
                 style: TextStyle(fontSize: 14, color: Colors.grey[500]),
+              ),
+            ] else if (_activeFilterCount > 0 || _creditDueOnly) ...[
+              const SizedBox(height: 16),
+              TextButton.icon(
+                onPressed: () => setState(() {
+                  _methodFilter = {};
+                  _kindFilter = null;
+                  _referrerFilter = null;
+                  _creditDueOnly = false;
+                }),
+                icon: const Icon(Icons.filter_alt_off),
+                label: const Text('Clear filters'),
               ),
             ] else if (!kIsWeb) ...[
               const SizedBox(height: 24),
@@ -2197,6 +2517,8 @@ class _SalesListScreenState extends State<SalesListScreen> {
                     onPrint: () => _showPrintOptions(sale),
                     onConvertToEstimate: () => _showPrintOptions(sale, isEstimate: true),
                     onRecordPayment: () => _recordPayment(sale),
+                    onShare: () => _showShareOptions(sale),
+                    matchedItems: saleItemsMatching(sale, _searchQuery),
                   ),
                   );
                 },
@@ -2473,6 +2795,11 @@ class _SaleCard extends StatefulWidget {
   final VoidCallback onPrint;
   final VoidCallback onConvertToEstimate;
   final VoidCallback onRecordPayment;
+  final VoidCallback onShare;
+
+  /// Items matching the list's search, shown on the card so it's clear why
+  /// this sale came up.
+  final List<SaleItem> matchedItems;
   final bool selectionMode;
   final bool selected;
 
@@ -2487,6 +2814,8 @@ class _SaleCard extends StatefulWidget {
     required this.onPrint,
     required this.onConvertToEstimate,
     required this.onRecordPayment,
+    required this.onShare,
+    this.matchedItems = const [],
     this.selectionMode = false,
     this.selected = false,
   });
@@ -2678,6 +3007,18 @@ class _SaleCardState extends State<_SaleCard> {
                               ),
                             ),
                             const PopupMenuItem(
+                              value: 'share',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.share,
+                                      size: 18, color: Color(0xFF25D366)),
+                                  SizedBox(width: 8),
+                                  Text('Share Bill',
+                                      style: TextStyle(fontSize: 13)),
+                                ],
+                              ),
+                            ),
+                            const PopupMenuItem(
                               value: 'convertToEstimate',
                               child: Row(
                                 children: [
@@ -2756,6 +3097,8 @@ class _SaleCardState extends State<_SaleCard> {
                           onSelected: (value) {
                             if (value == 'print') {
                               widget.onPrint();
+                            } else if (value == 'share') {
+                              widget.onShare();
                             } else if (value == 'convertToEstimate') {
                               widget.onConvertToEstimate();
                             } else if (value == 'return') {
@@ -2773,6 +3116,37 @@ class _SaleCardState extends State<_SaleCard> {
                         ),
                     ],
                   ),
+
+                  if (widget.matchedItems.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        const Icon(Icons.search,
+                            size: 12, color: AppColors.blue),
+                        const SizedBox(width: 3),
+                        Expanded(
+                          child: Text(
+                            () {
+                              final first = widget.matchedItems.first;
+                              final size = first.productSize.trim();
+                              final more = widget.matchedItems.length - 1;
+                              return '${first.productName}'
+                                  '${size.isEmpty ? '' : ' $size'}'
+                                  ' · ${first.qtyLabel}'
+                                  '${more > 0 ? ' +$more' : ''}';
+                            }(),
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.blue,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                            maxLines: 1,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
 
                   const Spacer(),
 
@@ -2946,10 +3320,61 @@ Future<void> showSaleDetailsDialog(BuildContext context, Sale sale) =>
       builder: (_) => _SaleDetailsDialog(sale: sale),
     );
 
+/// [sale]'s items matching a search on name or size, in bill order. Uses
+/// the size-aware product search ("elbow 1" is the 1 inch elbow), plus a
+/// plain text match. Empty for an empty query.
+List<SaleItem> saleItemsMatching(Sale sale, String query) {
+  final q = query.trim();
+  if (q.isEmpty) return const [];
+  final lower = q.toLowerCase();
+  final ranked = rankBySearch<SaleItem>(
+    sale.items,
+    q,
+    name: (i) => i.productName,
+    size: (i) => i.productSize,
+  ).toSet();
+  return [
+    for (final i in sale.items)
+      if (ranked.contains(i) ||
+          i.productName.toLowerCase().contains(lower) ||
+          i.productSize.toLowerCase().contains(lower))
+        i,
+  ];
+}
+
+/// Retail customers vs shopkeepers (wholesale or on a ledger), for the
+/// Sales list's filters.
+enum _SaleKind {
+  retail('Retail'),
+  shopkeeper('Shopkeeper');
+
+  final String label;
+  const _SaleKind(this.label);
+}
+
 class _SaleDetailsDialog extends StatefulWidget {
   final Sale sale;
 
-  const _SaleDetailsDialog({required this.sale});
+  /// Search to start with — the Sales list's product search, so the bill
+  /// opens showing the items that were searched for.
+  final String initialQuery;
+
+  /// Tapping an item offers these, when given: edit that line (by its index
+  /// in the sale's items) or return it. The dialog closes first.
+  final void Function(int itemIndex)? onEditItem;
+  final void Function(SaleItem item)? onReturnItem;
+
+  final VoidCallback? onSharePdf;
+  final VoidCallback? onWhatsApp;
+
+  const _SaleDetailsDialog({
+    required this.sale,
+    this.initialQuery = '',
+    this.onEditItem,
+    this.onReturnItem,
+    this.onSharePdf,
+    this.onWhatsApp,
+  });
 
   @override
   State<_SaleDetailsDialog> createState() => _SaleDetailsDialogState();
@@ -2957,6 +3382,91 @@ class _SaleDetailsDialog extends StatefulWidget {
 
 class _SaleDetailsDialogState extends State<_SaleDetailsDialog> {
   bool _showProfitDetails = false;
+
+  /// Filters the item list — handy on long bills. Uses the same size-aware
+  /// matching as product search ("elbow 1" finds the 1 inch elbow).
+  final TextEditingController _searchController = TextEditingController();
+  String _query = '';
+
+  /// Bills this long get a search box.
+  static const int _searchFromItems = 4;
+
+  @override
+  void initState() {
+    super.initState();
+    _query = widget.initialQuery;
+    _searchController.text = _query;
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  /// Items matching the search, in the bill's own order.
+  Set<SaleItem> _matchingItems() => _query.trim().isEmpty
+      ? sale.items.toSet()
+      : saleItemsMatching(sale, _query).toSet();
+
+  bool get _hasItemActions =>
+      widget.onEditItem != null || widget.onReturnItem != null;
+
+  /// Close the dialog, then run [action] (it opens another screen).
+  void _closeThen(VoidCallback action) {
+    Navigator.pop(context);
+    action();
+  }
+
+  Future<void> _showItemActions(SaleItem item) async {
+    final index = sale.items.indexOf(item);
+    await showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+              child: Text(
+                '${item.productName} (${item.productSize})',
+                style:
+                    const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                textAlign: TextAlign.center,
+              ),
+            ),
+            Text('${item.qtyLabel} × ₹${item.salePrice.toStringAsFixed(2)}',
+                style: TextStyle(fontSize: 12, color: Colors.grey[600])),
+            const SizedBox(height: 8),
+            if (widget.onEditItem != null && index >= 0)
+              ListTile(
+                leading: const Icon(Icons.edit, color: AppColors.navy),
+                title: const Text('Edit this line'),
+                subtitle: const Text('Change quantity or price'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _closeThen(() => widget.onEditItem!(index));
+                },
+              ),
+            if (widget.onReturnItem != null)
+              ListTile(
+                leading:
+                    const Icon(Icons.keyboard_return, color: AppColors.navy),
+                title: const Text('Return this item'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _closeThen(() => widget.onReturnItem!(item));
+                },
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
 
   Sale get sale => widget.sale;
 
@@ -2989,7 +3499,9 @@ class _SaleDetailsDialogState extends State<_SaleDetailsDialog> {
   /// Items grouped by day, oldest first, for a merged sale's detail view.
   List<MapEntry<DateTime, List<SaleItem>>> _groupedItems() {
     final groups = <DateTime, List<SaleItem>>{};
+    final matching = _matchingItems();
     for (final item in sale.items) {
+      if (!matching.contains(item)) continue;
       groups.putIfAbsent(_dayOf(item), () => []).add(item);
     }
     final entries = groups.entries.toList()
@@ -3022,6 +3534,18 @@ class _SaleDetailsDialogState extends State<_SaleDetailsDialog> {
                     ),
                   ),
                   const Spacer(),
+                  if (widget.onWhatsApp != null)
+                    IconButton(
+                      onPressed: widget.onWhatsApp,
+                      tooltip: 'Send on WhatsApp',
+                      icon: const Icon(Icons.chat, color: Color(0xFF25D366)),
+                    ),
+                  if (widget.onSharePdf != null)
+                    IconButton(
+                      onPressed: widget.onSharePdf,
+                      tooltip: 'Share PDF',
+                      icon: const Icon(Icons.share, color: AppColors.blue),
+                    ),
                   IconButton(
                     onPressed: () => Navigator.pop(context),
                     icon: const Icon(Icons.close),
@@ -3169,6 +3693,46 @@ class _SaleDetailsDialogState extends State<_SaleDetailsDialog> {
                         ),
                       ),
                     ],
+                    if (sale.items.length >= _searchFromItems ||
+                        widget.initialQuery.isNotEmpty) ...[
+                      TextField(
+                        controller: _searchController,
+                        decoration: InputDecoration(
+                          hintText: 'Search ${sale.items.length} items',
+                          prefixIcon: const Icon(Icons.search, size: 20),
+                          suffixIcon: _query.isEmpty
+                              ? null
+                              : IconButton(
+                                  icon: const Icon(Icons.clear, size: 18),
+                                  tooltip: 'Clear',
+                                  onPressed: () => setState(() {
+                                    _searchController.clear();
+                                    _query = '';
+                                  }),
+                                ),
+                          isDense: true,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                        onChanged: (v) => setState(() => _query = v),
+                      ),
+                      const SizedBox(height: 8),
+                      if (_query.trim().isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Text(
+                            () {
+                              final n = _matchingItems().length;
+                              return n == 0
+                                  ? 'No items match "${_query.trim()}"'
+                                  : '$n of ${sale.items.length} items';
+                            }(),
+                            style: TextStyle(
+                                fontSize: 12, color: Colors.grey.shade600),
+                          ),
+                        ),
+                    ],
                     for (final group in _groupedItems()) ...[
                       if (_isMerged)
                         Padding(
@@ -3195,10 +3759,17 @@ class _SaleDetailsDialogState extends State<_SaleDetailsDialog> {
 
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 12),
-                        child: Container(
+                        child: Material(
+                          color: Colors.grey[50],
+                          borderRadius: BorderRadius.circular(8),
+                          child: InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: _hasItemActions
+                              ? () => _showItemActions(item)
+                              : null,
+                          child: Container(
                           padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
-                            color: Colors.grey[50],
                             borderRadius: BorderRadius.circular(8),
                             border: Border.all(color: Colors.grey[200]!),
                           ),
@@ -3235,6 +3806,11 @@ class _SaleDetailsDialogState extends State<_SaleDetailsDialog> {
                                       color: Colors.grey[600],
                                     ),
                                   ),
+                                  if (_hasItemActions) ...[
+                                    const Spacer(),
+                                    Icon(Icons.more_horiz,
+                                        size: 16, color: Colors.grey[500]),
+                                  ],
                                 ],
                               ),
                               if (_showProfitDetails) ...[
@@ -3284,6 +3860,8 @@ class _SaleDetailsDialogState extends State<_SaleDetailsDialog> {
                               ],
                             ],
                           ),
+                        ),
+                        ),
                         ),
                       );
                     }),
@@ -3677,6 +4255,290 @@ class _MonthlyBillBookDialogState extends State<_MonthlyBillBookDialog> {
           label: const Text('Generate'),
         ),
       ],
+    );
+  }
+}
+
+/// End-of-day totals for checking the cash drawer: the day's sales by
+/// payment method, credit given and collected, plumber/painter incentives
+/// paid out and refunds — and from those, the cash that should be in hand.
+class _DaySummaryDialog extends StatefulWidget {
+  final List<Sale> sales;
+
+  const _DaySummaryDialog({required this.sales});
+
+  @override
+  State<_DaySummaryDialog> createState() => _DaySummaryDialogState();
+}
+
+class _DaySummaryDialogState extends State<_DaySummaryDialog> {
+  late DateTime _day;
+  late Future<List<Map<String, dynamic>>> _returns;
+
+  @override
+  void initState() {
+    super.initState();
+    final now = DateTime.now();
+    _setDay(DateTime(now.year, now.month, now.day));
+  }
+
+  void _setDay(DateTime day) {
+    _day = day;
+    _returns = SalesService()
+        .getReturnsBetween(day, day.add(const Duration(days: 1)))
+        .catchError((_) => <Map<String, dynamic>>[]);
+  }
+
+  bool _isSameDay(DateTime d) =>
+      d.year == _day.year && d.month == _day.month && d.day == _day.day;
+
+  String _rs(double v) => '₹${v.toStringAsFixed(0)}';
+
+  Future<void> _pickDay() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _day,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now(),
+    );
+    if (picked != null) setState(() => _setDay(picked));
+  }
+
+  Widget _row(String label, double amount,
+      {String? note, bool bold = false, Color? color, bool minus = false}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label,
+                    style: TextStyle(
+                        fontSize: bold ? 15 : 14,
+                        fontWeight: bold ? FontWeight.bold : FontWeight.w500)),
+                if (note != null)
+                  Text(note,
+                      style: const TextStyle(
+                          fontSize: 11, color: AppColors.textMuted)),
+              ],
+            ),
+          ),
+          Text(
+            '${minus && amount > 0 ? '− ' : ''}${_rs(amount)}',
+            style: TextStyle(
+              fontSize: bold ? 16 : 14,
+              fontWeight: bold ? FontWeight.bold : FontWeight.w600,
+              color: color ?? AppColors.navy,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _heading(String t) => Padding(
+        padding: const EdgeInsets.only(top: 14, bottom: 4),
+        child: Text(t,
+            style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: AppColors.textMuted,
+                letterSpacing: 0.4)),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final real = widget.sales.where((s) => !s.isMock).toList();
+    final day = real.where((s) => _isSameDay(s.createdAt)).toList();
+
+    final byMethod = <PaymentMethod, double>{};
+    double total = 0, creditTotal = 0, paidAtSale = 0, incentives = 0;
+    for (final s in day) {
+      total += s.totalAmount;
+      byMethod[s.paymentMethod] = (byMethod[s.paymentMethod] ?? 0) + s.totalAmount;
+      if (s.isCredit) {
+        creditTotal += s.totalAmount;
+        // amountPaid includes later instalments; what's left is what was
+        // paid at the counter when the bill was made.
+        final later = s.payments.fold(0.0, (a, p) => a + p.amount);
+        paidAtSale += (s.amountPaid - later).clamp(0, s.totalAmount);
+      }
+      incentives += s.referrerIncentive ?? 0;
+    }
+    double collected = 0;
+    int collections = 0;
+    for (final s in real) {
+      for (final p in s.payments) {
+        if (_isSameDay(p.date)) {
+          collected += p.amount;
+          collections++;
+        }
+      }
+    }
+    final cash = byMethod[PaymentMethod.cash] ?? 0;
+
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480, maxHeight: 720),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 8, 0),
+              child: Row(
+                children: [
+                  const Text('Day summary',
+                      style:
+                          TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                  const Spacer(),
+                  IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                children: [
+                  IconButton(
+                    tooltip: 'Previous day',
+                    icon: const Icon(Icons.chevron_left),
+                    onPressed: () => setState(() =>
+                        _setDay(_day.subtract(const Duration(days: 1)))),
+                  ),
+                  Expanded(
+                    child: TextButton.icon(
+                      onPressed: _pickDay,
+                      icon: const Icon(Icons.calendar_today, size: 16),
+                      label: Text(
+                          DateFormat('EEE, d MMM yyyy').format(_day)),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Next day',
+                    icon: const Icon(Icons.chevron_right),
+                    onPressed: _isSameDay(DateTime.now())
+                        ? null
+                        : () => setState(() =>
+                            _setDay(_day.add(const Duration(days: 1)))),
+                  ),
+                ],
+              ),
+            ),
+            Flexible(
+              child: FutureBuilder<List<Map<String, dynamic>>>(
+                future: _returns,
+                builder: (context, snap) {
+                  final returns = snap.data ?? const [];
+                  double refunds = 0, cashRefunds = 0;
+                  for (final r in returns) {
+                    final amt = (r['refundAmount'] as num?)?.toDouble() ?? 0;
+                    refunds += amt;
+                    if (r['paymentMethod'] == PaymentMethod.cash.value) {
+                      cashRefunds += amt;
+                    }
+                  }
+                  final expectedCash = cash +
+                      paidAtSale +
+                      collected -
+                      incentives -
+                      cashRefunds;
+
+                  return SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: AppColors.blueTint,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text('Total sales',
+                                        style: TextStyle(
+                                            fontSize: 12,
+                                            color: AppColors.textMuted)),
+                                    Text(_rs(total),
+                                        style: const TextStyle(
+                                            fontSize: 24,
+                                            fontWeight: FontWeight.w800,
+                                            color: AppColors.navy)),
+                                  ],
+                                ),
+                              ),
+                              Text(
+                                  '${day.length} bill${day.length == 1 ? '' : 's'}',
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.blue)),
+                            ],
+                          ),
+                        ),
+                        _heading('SALES BY PAYMENT'),
+                        for (final m in PaymentMethod.values)
+                          if (m != PaymentMethod.credit &&
+                              (byMethod[m] ?? 0) > 0)
+                            _row(m.label, byMethod[m]!),
+                        if (creditTotal > 0) ...[
+                          _row('Credit bills', creditTotal),
+                          if (paidAtSale > 0)
+                            _row('   paid at the counter', paidAtSale),
+                          _row('   given on credit', creditTotal - paidAtSale,
+                              color: AppColors.stockOut),
+                        ],
+                        if (day.isEmpty)
+                          const Text('No sales on this day',
+                              style: TextStyle(color: AppColors.textMuted)),
+                        _heading('MONEY IN / OUT'),
+                        _row('Credit payments collected', collected,
+                            note: collections > 0
+                                ? '$collections payment${collections == 1 ? '' : 's'} against earlier bills'
+                                : null,
+                            color: AppColors.green),
+                        _row('Plumber / painter incentives', incentives,
+                            minus: true, color: AppColors.stockOut),
+                        _row('Refunds (returns)', refunds,
+                            minus: true,
+                            note: snap.connectionState == ConnectionState.waiting
+                                ? 'Loading…'
+                                : refunds > cashRefunds
+                                    ? '${_rs(cashRefunds)} of it on cash bills'
+                                    : null,
+                            color: AppColors.stockOut),
+                        const Divider(height: 24),
+                        _row('Cash expected in drawer', expectedCash,
+                            bold: true, color: AppColors.green),
+                        const SizedBox(height: 4),
+                        const Text(
+                          'Cash sales + credit paid at the counter + credit '
+                          'collected − incentives − refunds on cash bills. '
+                          'Credit payments don\'t record how they were paid, '
+                          'so they are counted as cash.',
+                          style: TextStyle(
+                              fontSize: 11, color: AppColors.textMuted),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

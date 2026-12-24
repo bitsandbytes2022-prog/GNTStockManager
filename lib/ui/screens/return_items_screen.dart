@@ -9,7 +9,11 @@ import '../../utils/quantity.dart';
 class ReturnItemsScreen extends StatefulWidget {
   final Sale sale;
 
-  const ReturnItemsScreen({super.key, required this.sale});
+  /// An item to start with (tapped in Sale Details): the list is searched
+  /// down to it and one of it (or all, if less than one) is marked.
+  final SaleItem? focusItem;
+
+  const ReturnItemsScreen({super.key, required this.sale, this.focusItem});
 
   @override
   State<ReturnItemsScreen> createState() => _ReturnItemsScreenState();
@@ -31,6 +35,13 @@ class _ReturnItemsScreenState extends State<ReturnItemsScreen> {
     // Initialize with 0 returns for all items
     for (final item in widget.sale.items) {
       _returnQuantities[item.productId] = 0;
+    }
+    final focus = widget.focusItem;
+    if (focus != null) {
+      _returnQuantities[focus.productId] =
+          focus.quantity < 1 ? focus.quantity : 1;
+      _searchController.text = focus.productName;
+      _searchQuery = focus.productName;
     }
   }
 

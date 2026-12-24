@@ -145,6 +145,10 @@ class BillPreviewScreen extends StatefulWidget {
   /// is saved by "Save Estimate", or when it's first printed.
   final String? savedEstimateId;
 
+  /// Called with the sale once "Complete Sale" has saved it, before this
+  /// screen closes — lets Record Sale offer to send it on WhatsApp.
+  final ValueChanged<Sale>? onSaleSaved;
+
   const BillPreviewScreen({
     super.key,
     required this.lineItems,
@@ -165,6 +169,7 @@ class BillPreviewScreen extends StatefulWidget {
     this.isEstimate = false,
     this.discountAmount,
     this.savedEstimateId,
+    this.onSaleSaved,
   });
 
   @override
@@ -431,6 +436,7 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
 
       // Save to Firebase
       await _salesService.createSale(sale);
+      widget.onSaleSaved?.call(sale);
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

@@ -267,12 +267,34 @@ class Product {
     return (v.isEmpty || double.tryParse(v) == 1) ? 'kg' : null;
   }
 
-  /// A quantity with its unit, for a product of [size].
+  /// A quantity with its unit, for a product of [size]. [perFoot] marks a
+  /// line sold loose (see [looseUnitsPerUnit]): feet for pipes, kg for KG
+  /// packs.
   static String formatQtyWithUnit(num q, String size, {bool perFoot = false}) {
-    if (perFoot) return '${formatQty(q)} ft';
+    if (perFoot) return '${formatQty(q)} ${isWeightSize(size) ? 'kg' : 'ft'}';
     final unit = qtyUnitForSize(size);
     return unit == null ? formatQty(q) : '${formatQty(q)} $unit';
   }
+
+  /// Kg in one pack of a KG product bigger than 1 kg ("5 KG", "25 kg"), so
+  /// it can also be sold loose by the kg. Null for 1 KG items (already sold
+  /// by the kg) and anything not in KG.
+  double? get kgPerPack => kgPerPackForSize(size);
+
+  static double? kgPerPackForSize(String size) {
+    if (!isWeightSize(size)) return null;
+    final m = RegExp(r'\d+(\.\d+)?').firstMatch(valueOf(size));
+    final v = m == null ? null : double.tryParse(m.group(0)!);
+    return (v != null && v > 1) ? v : null;
+  }
+
+  /// Loose units in one stock unit, for products that can also be sold
+  /// loose: feet in a pipe, or kg in a KG pack. Null otherwise. A loose
+  /// sale line is flagged isPerFoot and its quantity is in these units.
+  double? get looseUnitsPerUnit => feetPerPipe?.toDouble() ?? kgPerPack;
+
+  /// "ft" or "kg" — what a loose quantity of this product is counted in.
+  String get looseUnit => feetPerPipe != null ? 'ft' : 'kg';
 
   int? get feetPerPipe =>
       pipeFeetPerUnit[category.toLowerCase()] ??

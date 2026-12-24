@@ -53,7 +53,7 @@ class SaleItem {
   final String productId;
   final String productName;
   final String productSize;
-  final double salePrice;
+  double salePrice;
   final double quantity;
   final double total;
   final double purchasePrice;
@@ -143,6 +143,11 @@ class SaleItem {
   /// existed, matching how those older records already behaved (per-foot
   /// sales never touched stock until stockUnits was introduced).
   double get effectiveStockUnits => stockUnits ?? (isPerFoot ? 0 : quantity);
+
+  /// A loose line whose stock is counted in whole units (pipes cut by the
+  /// foot), as opposed to KG packs sold loose, whose stock goes down by
+  /// fractions of a pack.
+  bool get isWholeUnitLoose => isPerFoot && !Product.isWeightSize(productSize);
 
   /// Tint units this line takes from the Tint product: per bucket, times
   /// the buckets sold. 0 when untinted.

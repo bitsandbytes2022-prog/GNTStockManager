@@ -107,7 +107,11 @@ class _CartLine {
 class EditSaleScreen extends StatefulWidget {
   final Sale sale;
 
-  const EditSaleScreen({super.key, required this.sale});
+  /// Index into [sale]'s items of a line to open for editing straight away
+  /// (tapped in Sale Details). Null opens the sale as usual.
+  final int? editItemIndex;
+
+  const EditSaleScreen({super.key, required this.sale, this.editItemIndex});
 
   @override
   State<EditSaleScreen> createState() => _EditSaleScreenState();
@@ -334,8 +338,18 @@ class _EditSaleScreenState extends State<EditSaleScreen>
   @override
   void initState() {
     super.initState();
+    final i = widget.editItemIndex;
+    _itemToEdit = i != null && i >= 0 && i < widget.sale.items.length
+        ? widget.sale.items[i]
+        : null;
     _initializeFromSale();
-    _loadProducts();
+    _loadProducts().then((_) {
+      final key = _lineKeyToEdit;
+      _lineKeyToEdit = null;
+      if (key != null && mounted && _cartItemOrder.contains(key)) {
+        _showEditLineDialog(key);
+      }
+    });
     _loadCategories();
     _loadRecentSearches();
     _searchController.addListener(_filterProducts);
@@ -346,6 +360,11 @@ class _EditSaleScreenState extends State<EditSaleScreen>
     });
     initSaleKeyboard();
   }
+
+  /// The sale item asked for by [EditSaleScreen.editItemIndex], and its cart
+  /// line once built — opened in the line dialog after products load.
+  SaleItem? _itemToEdit;
+  String? _lineKeyToEdit;
 
   // Keyboard control (see SaleKeyboardMixin).
   final FocusNode _discountFocus = FocusNode(debugLabel: 'Sale discount');
@@ -508,6 +527,7 @@ class _EditSaleScreenState extends State<EditSaleScreen>
         ),
       );
       final lineKey = _newLineKey(item.productId);
+      if (identical(item, _itemToEdit)) _lineKeyToEdit = lineKey;
       _cartItemOrder.add(lineKey);
       _lineProductId[lineKey] = item.productId;
       _selectedQuantities[lineKey] = item.quantity;
@@ -684,12 +704,15 @@ class _EditSaleScreenState extends State<EditSaleScreen>
   Color _getCategoryColor(String category) => AppColors.category(category);
 
 
-  int? _feetPerPipeFor(Product product) => product.feetPerPipe;
+  // Feet per pipe, or kg per KG pack — see Product.looseUnitsPerUnit.
+  double? _feetPerPipeFor(Product product) => product.looseUnitsPerUnit;
 
   double _stockUnitsFor(Product product, double quantity, bool isPerFoot) {
     if (!isPerFoot) return quantity;
-    final feet = product.feetPerPipe;
+    final feet = product.looseUnitsPerUnit;
     if (feet == null || feet <= 0) return quantity;
+    // A KG pack sold loose takes its fraction of a pack off stock.
+    if (product.feetPerPipe == null) return roundQty(quantity / feet);
     return (quantity / feet).ceilToDouble();
   }
 
@@ -882,7 +905,10 @@ class _EditSaleScreenState extends State<EditSaleScreen>
     Product product, {
     String? editingLineKey,
   }) async {
-    final int? feetPerPipe = _feetPerPipeFor(product);
+    final double? feetPerPipe = _feetPerPipeFor(product);
+    // Loose sales count feet for pipes, kg for KG packs.
+    final String looseUnit = product.looseUnit;
+    final bool looseKg = looseUnit == 'kg';
     final bool isEditingExisting = editingLineKey != null;
     final double availableStock = _effectiveStock(product);
 
@@ -988,7 +1014,7 @@ class _EditSaleScreenState extends State<EditSaleScreen>
 
 
             Future<void> submit() async {
-              final double? qty = byWeight && !sellPerFoot
+              final double? qty = byWeight
                   ? parseQty(qtyController.text)
                   : int.tryParse(qtyController.text)?.toDouble();
               if (qty == null || qty <= 0) {
@@ -1148,12 +1174,14 @@ class _EditSaleScreenState extends State<EditSaleScreen>
                           },
                           dense: true,
                           contentPadding: EdgeInsets.zero,
-                          title: const Text(
-                            'Sell per Foot',
+                          title: Text(
+                            looseKg ? 'Sell Loose (per kg)' : 'Sell per Foot',
                             style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                           ),
                           subtitle: Text(
-                            'Each pipe is $feetPerPipe ft — stock is not deducted for per-foot sales',
+                            looseKg
+                                ? 'Price per kg = pack price ÷ ${formatQty(feetPerPipe)} — stock goes down by kg ÷ ${formatQty(feetPerPipe)} packs'
+                                : 'Each pipe is ${formatQty(feetPerPipe)} ft — stock goes down by whole pipes',
                             style: const TextStyle(fontSize: 11),
                           ),
                         ),
@@ -1162,7 +1190,7 @@ class _EditSaleScreenState extends State<EditSaleScreen>
                     const SizedBox(height: 16),
                     Text(
                       sellPerFoot
-                          ? 'Feet'
+                          ? (looseKg ? 'Kg — decimals allowed' : 'Feet')
                           : byWeight
                               ? 'Quantity${product.qtyUnit != null ? ' (kg)' : ''} — decimals allowed'
                               : 'Quantity',
@@ -1191,18 +1219,20 @@ class _EditSaleScreenState extends State<EditSaleScreen>
                             focusNode: qtyFocusNode,
                             autofocus: true,
                             textAlign: TextAlign.center,
-                            keyboardType: qtyKeyboard(byWeight && !sellPerFoot),
+                            keyboardType: qtyKeyboard(byWeight),
                             style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
                             decoration: InputDecoration(
                               border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                               contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                              hintText: sellPerFoot ? 'feet' : '1',
-                              suffixText: sellPerFoot || unitSuffix.isEmpty
-                                  ? null
-                                  : unitSuffix.trim(),
+                              hintText: sellPerFoot ? (looseKg ? 'kg' : 'feet') : '1',
+                              suffixText: sellPerFoot
+                                  ? (looseKg ? 'kg' : null)
+                                  : unitSuffix.isEmpty
+                                      ? null
+                                      : unitSuffix.trim(),
                             ),
                             inputFormatters:
-                                qtyInputFormatters(byWeight && !sellPerFoot),
+                                qtyInputFormatters(byWeight),
                             onSubmitted: (_) => submit(),
                           ),
                         ),
@@ -1225,7 +1255,7 @@ class _EditSaleScreenState extends State<EditSaleScreen>
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
-                      children: (byWeight && !sellPerFoot
+                      children: (byWeight
                               ? const <num>[0.25, 0.5, 1, 2, 5]
                               : const <num>[1, 5, 10, 25, 50])
                           .map((qty) {
@@ -1252,7 +1282,7 @@ class _EditSaleScreenState extends State<EditSaleScreen>
                           children: [
                             Text(
                               sellPerFoot
-                                  ? 'Price per foot'
+                                  ? (looseKg ? 'Price per kg' : 'Price per foot')
                                   : tintable
                                       ? 'Bucket price'
                                       : product.qtyUnit != null
@@ -4343,7 +4373,7 @@ class _CartItemState extends State<_CartItem> {
               ],
             ),
             const SizedBox(height: 8),
-            Text(widget.isPerFoot ? 'Feet' : 'Quantity', style: TextStyle(fontSize: 10, color: AppColors.textMuted)),
+            Text(widget.isPerFoot ? (widget.product.looseUnit == 'kg' ? 'Kg' : 'Feet') : 'Quantity', style: TextStyle(fontSize: 10, color: AppColors.textMuted)),
             const SizedBox(height: 3),
             Container(
               decoration: BoxDecoration(
