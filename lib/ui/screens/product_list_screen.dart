@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../models/product_model.dart';
 import '../../services/firebase_service.dart';
@@ -54,6 +55,11 @@ class _ProductListScreenState extends State<ProductListScreen> {
   List<Product> _catalogProducts = const [];
   String _catalogSignature = '';
 
+  // Whether all category chips are shown. Folded by default to save room;
+  // remembered between visits.
+  static const String _filtersExpandedKey = 'products_filters_expanded_v1';
+  bool _filtersExpanded = false;
+
   // Quick category rail — same fast PPR/CPVC/PVC/GI narrowing used on the
   // record sale screen, for browsing without touching the general filters.
   static const List<String> _quickCategories = ['PPR', 'CPVC', 'PVC', 'GI'];
@@ -70,6 +76,18 @@ class _ProductListScreenState extends State<ProductListScreen> {
       });
     });
     _loadCategories();
+    SharedPreferences.getInstance().then((prefs) {
+      final expanded = prefs.getBool(_filtersExpandedKey) ?? false;
+      if (mounted && expanded != _filtersExpanded) {
+        setState(() => _filtersExpanded = expanded);
+      }
+    });
+  }
+
+  void _toggleFiltersExpanded() {
+    setState(() => _filtersExpanded = !_filtersExpanded);
+    SharedPreferences.getInstance()
+        .then((prefs) => prefs.setBool(_filtersExpandedKey, _filtersExpanded));
   }
 
   Future<void> _loadCategories() async {
@@ -430,13 +448,41 @@ class _ProductListScreenState extends State<ProductListScreen> {
 
 
   void _showCategoryFilterSheet() {
+    if (MediaQuery.of(context).size.width >= 600) {
+      showDialog(
+        context: context,
+        builder: (dialogContext) => Dialog(
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20)),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 460,
+              maxHeight: MediaQuery.of(dialogContext).size.height * 0.8,
+            ),
+            child: SizedBox(
+              width: 460,
+              height: 620,
+              child: _categoryFilterSheet(dialogContext, inDialog: true),
+            ),
+          ),
+        ),
+      );
+      return;
+    }
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (sheetContext) => _CategoryFilterSheet(
+      builder: (sheetContext) => _categoryFilterSheet(sheetContext),
+    );
+  }
+
+  Widget _categoryFilterSheet(BuildContext sheetContext,
+      {bool inDialog = false}) {
+    return _CategoryFilterSheet(
+        inDialog: inDialog,
         categories: _categoryCounts(),
         subcategoriesFor: _subcategoryCounts,
         subcategoryLabel: _subcategoryLabel,
@@ -448,8 +494,7 @@ class _ProductListScreenState extends State<ProductListScreen> {
           _selectCategory(category, subcategory: subcategory);
           Navigator.pop(sheetContext);
         },
-      ),
-    );
+      );
   }
 
   @override
@@ -516,9 +561,10 @@ class _ProductListScreenState extends State<ProductListScreen> {
                     ),
                     const SizedBox(width: 12),
 
-                    // Category Filter Button (Mobile)
-                    if (!isDesktop && !isTablet)
-                      IconButton(
+                    // Category filter: bottom sheet on phones, dialog on
+                    // wider screens.
+                    IconButton(
+                        tooltip: 'Filter by category',
                         onPressed: _showCategoryFilterSheet,
                         icon: Container(
                           padding: const EdgeInsets.all(12),
@@ -819,16 +865,21 @@ class _ProductListScreenState extends State<ProductListScreen> {
                   ],
                 ),
 
-                // Category chips — a wrapping set on wide screens, one
-                // sideways-scrolling line on phones.
-                const SizedBox(height: 14),
-                _buildCategoryChipsRow(scroll: !isDesktop && !isTablet),
-
-                // Subcategory chips (any layout) — shown when the selected
-                // category has subcategories defined.
+                // Category filter bar: one slim line showing the current
+                // pick with a show/hide toggle. Expanded, it lists every
+                // category (wrapped on wide screens, one scrolling line on
+                // phones). Subcategories of the picked category stay as one
+                // scrolling line even when folded.
+                const SizedBox(height: 12),
+                _buildFilterSummaryLine(),
+                if (_filtersExpanded) ...[
+                  const SizedBox(height: 10),
+                  _buildCategoryChipsRow(scroll: !isDesktop && !isTablet),
+                ],
                 if (_subcategoryChipsVisible) ...[
-                  const SizedBox(height: 12),
-                  _buildSubcategoryChipsRow(scroll: !isDesktop && !isTablet),
+                  const SizedBox(height: 10),
+                  _buildSubcategoryChipsRow(
+                      scroll: !_filtersExpanded || (!isDesktop && !isTablet)),
                 ],
 
                 // Active filters row (Mobile)
@@ -872,6 +923,108 @@ class _ProductListScreenState extends State<ProductListScreen> {
     final cat = _selectedCategory;
     if (cat == null) return false;
     return _subcategoryCounts(cat).isNotEmpty;
+  }
+
+  /// The folded filter bar: current category (tap to open the picker, ✕ to
+  /// clear) and a Show all / Hide toggle for the full chip list.
+  Widget _buildFilterSummaryLine() {
+    final category = _selectedCategory;
+    final color =
+        category == null ? AppColors.blue : _getCategoryColor(category);
+    final label = category == null
+        ? 'All categories'
+        : _selectedSubcategory == null
+            ? category.toUpperCase()
+            : '${category.toUpperCase()} › '
+                '${_subcategoryLabel(_selectedSubcategory!)}';
+    return Row(
+      children: [
+        Flexible(
+          child: Material(
+            color: category == null
+                ? Colors.white
+                : Color.alphaBlend(
+                    color.withValues(alpha: 0.12), Colors.white),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+              side: BorderSide(
+                  color: category == null ? AppColors.border : color),
+            ),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: _showCategoryFilterSheet,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.category_outlined, size: 16, color: color),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        label,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: category == null ? AppColors.text : color,
+                        ),
+                      ),
+                    ),
+                    if (category != null)
+                      InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: () => _selectCategory(null),
+                        child: Padding(
+                          padding: const EdgeInsets.all(2),
+                          child: Icon(Icons.close, size: 16, color: color),
+                        ),
+                      )
+                    else
+                      const Icon(Icons.arrow_drop_down,
+                          size: 20, color: AppColors.textMuted),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Material(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: const BorderSide(color: AppColors.border),
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: _toggleFiltersExpanded,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _filtersExpanded ? 'Hide' : 'Show all',
+                    style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.blue),
+                  ),
+                  Icon(
+                    _filtersExpanded
+                        ? Icons.keyboard_arrow_up
+                        : Icons.keyboard_arrow_down,
+                    size: 18,
+                    color: AppColors.blue,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   /// Chips in one line that scrolls sideways (phones), or wrapped.
@@ -1546,7 +1699,11 @@ class _CategoryFilterSheet extends StatefulWidget {
   final Color Function(String) getCategoryColor;
   final void Function(String? category, String? subcategory) onSelected;
 
+  /// Shown in a dialog (wide screens) instead of a draggable bottom sheet.
+  final bool inDialog;
+
   const _CategoryFilterSheet({
+    this.inDialog = false,
     required this.categories,
     required this.subcategoriesFor,
     required this.subcategoryLabel,
@@ -1601,15 +1758,22 @@ class _CategoryFilterSheetState extends State<_CategoryFilterSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final open = _openCategory;
+    if (widget.inDialog) return _content(context, null);
     return DraggableScrollableSheet(
       initialChildSize: 0.7,
       minChildSize: 0.4,
       maxChildSize: 0.95,
       expand: false,
-      builder: (context, scrollController) {
+      builder: _content,
+    );
+  }
+
+  Widget _content(BuildContext context, ScrollController? scrollController) {
+    final open = _openCategory;
+    return Builder(
+      builder: (context) {
         return Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          padding: EdgeInsets.fromLTRB(16, 12, 16, widget.inDialog ? 12 : 0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
