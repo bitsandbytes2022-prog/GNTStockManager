@@ -23,6 +23,8 @@ import '../../utils/pdf_logo.dart';
 import '../../utils/thermal_print.dart';
 import '../widgets/thermal_offset_dialog.dart';
 import '../widgets/split_sale_dialog.dart';
+import '../widgets/cash_count_dialog.dart';
+import '../../services/cash_count_service.dart';
 import 'package:inventory_manager/ui/screens/return_items_screen.dart';
 
 import 'edit_sales_screen.dart';
@@ -506,7 +508,7 @@ class _SalesListScreenState extends State<SalesListScreen> {
   Future<void> _showSaleDetails(Sale sale) async {
     // Opened from a product search, the bill starts filtered to what was
     // searched — unless it matched on the buyer, not an item.
-    final match = matchSaleSearch(sale, _searchQuery);
+    final match = _matchOf(sale);
     final itemQuery =
         match != null && match.items.isNotEmpty ? match.itemQuery : '';
     await showDialog(
@@ -1749,11 +1751,20 @@ class _SalesListScreenState extends State<SalesListScreen> {
 
   /// One box for buyer and items together — see [matchSaleSearch].
   List<Sale> _filterSalesBySearch(List<Sale> sales) {
+    _searchBuyerOnly = false;
     if (_searchQuery.trim().isEmpty) return sales;
-    return sales
-        .where((sale) => matchSaleSearch(sale, _searchQuery) != null)
-        .toList();
+    final found = searchSales(sales, _searchQuery);
+    _searchBuyerOnly = found.buyerOnly;
+    return [for (final r in found.results) r.$1];
   }
+
+  /// Set by [_filterSalesBySearch]: names in the search were matched to
+  /// buyers only (see [searchSales]), so cards and details must match the
+  /// same way.
+  bool _searchBuyerOnly = false;
+
+  SaleSearchMatch? _matchOf(Sale sale) =>
+      matchSaleSearch(sale, _searchQuery, buyerOnly: _searchBuyerOnly);
 
   List<Sale> _filterSalesByOptions(List<Sale> sales) {
     if (_activeFilterCount == 0) return sales;
@@ -2502,7 +2513,7 @@ class _SalesListScreenState extends State<SalesListScreen> {
                     onConvertToEstimate: () => _showPrintOptions(sale, isEstimate: true),
                     onRecordPayment: () => _recordPayment(sale),
                     onShare: () => _showShareOptions(sale),
-                    matchedItems: matchSaleSearch(sale, _searchQuery)?.items ?? const [],
+                    matchedItems: _matchOf(sale)?.items ?? const [],
                   ),
                   );
                 },
@@ -4237,6 +4248,9 @@ class _DaySummaryDialogState extends State<_DaySummaryDialog> {
   late DateTime _day;
   late Future<List<Map<String, dynamic>>> _returns;
 
+  /// The day's saved cash count, if it was counted.
+  late Future<CashCount?> _count;
+
   @override
   void initState() {
     super.initState();
@@ -4249,6 +4263,7 @@ class _DaySummaryDialogState extends State<_DaySummaryDialog> {
     _returns = SalesService()
         .getReturnsBetween(day, day.add(const Duration(days: 1)))
         .catchError((_) => <Map<String, dynamic>>[]);
+    _count = CashCountService().get(day).catchError((_) => null);
   }
 
   bool _isSameDay(DateTime d) =>
@@ -4481,7 +4496,7 @@ class _DaySummaryDialogState extends State<_DaySummaryDialog> {
                                     : null,
                             color: AppColors.stockOut),
                         const Divider(height: 24),
-                        _row('Cash expected in drawer', expectedCash,
+                        _row('Cash in today (net)', expectedCash,
                             bold: true, color: AppColors.green),
                         const SizedBox(height: 4),
                         const Text(
@@ -4491,6 +4506,108 @@ class _DaySummaryDialogState extends State<_DaySummaryDialog> {
                           'so they are counted as cash.',
                           style: TextStyle(
                               fontSize: 11, color: AppColors.textMuted),
+                        ),
+                        _heading('CASH COUNTER'),
+                        FutureBuilder<CashCount?>(
+                          future: _count,
+                          builder: (context, countSnap) {
+                            final count = countSnap.data;
+                            final loadingCount = countSnap.connectionState ==
+                                ConnectionState.waiting;
+                            Future<void> openCount() async {
+                              final saved = await showCashCountDialog(
+                                context,
+                                day: _day,
+                                cashIn: expectedCash,
+                              );
+                              if (saved == true && mounted) {
+                                setState(() => _count =
+                                    CashCountService().get(_day));
+                              }
+                            }
+
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (count != null)
+                                  Container(
+                                    padding: const EdgeInsets.all(12),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.page,
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                'Counted ${_rs(count.counted)} · '
+                                                'should be ${_rs(count.expected)}',
+                                                style: const TextStyle(
+                                                    fontWeight:
+                                                        FontWeight.w600),
+                                              ),
+                                            ),
+                                            cashDifferenceText(
+                                                count.difference),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          [
+                                            'Left in drawer ${_rs(count.leftInDrawer)}',
+                                            if (count.paidOut > 0)
+                                              'paid out ${_rs(count.paidOut)}',
+                                            'saved ${DateFormat('h:mm a').format(count.savedAt)}',
+                                          ].join(' · '),
+                                          style: const TextStyle(
+                                              fontSize: 11,
+                                              color: AppColors.textMuted),
+                                        ),
+                                        if ((count.cashIn - expectedCash)
+                                                .abs() >=
+                                            1)
+                                          const Padding(
+                                            padding: EdgeInsets.only(top: 4),
+                                            child: Text(
+                                              'Sales changed since this count '
+                                              '— count again to update.',
+                                              style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: Color(0xFFD97706)),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: FilledButton.icon(
+                                        onPressed:
+                                            loadingCount ? null : openCount,
+                                        icon: const Icon(Icons.calculate),
+                                        label: Text(count == null
+                                            ? 'Count cash in counter'
+                                            : 'Count again'),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    OutlinedButton.icon(
+                                      onPressed: () =>
+                                          showCashCountHistory(context),
+                                      icon: const Icon(Icons.history),
+                                      label: const Text('History'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            );
+                          },
                         ),
                       ],
                     ),

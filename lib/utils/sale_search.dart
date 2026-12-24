@@ -47,8 +47,10 @@ String _digits(String? s) => (s ?? '').replaceAll(RegExp(r'\D'), '');
 /// Ramesh's bills that have the 1 inch elbow: words that start a word of
 /// the buyer's or plumber's name (or are their phone number, or "#bill
 /// no.") pick the person, and the rest are searched in the items. Null
-/// when [sale] doesn't match.
-SaleSearchMatch? matchSaleSearch(Sale sale, String query) {
+/// when [sale] doesn't match. With [buyerOnly], names are matched against
+/// the buyer only, not the plumber/painter — see [searchSales].
+SaleSearchMatch? matchSaleSearch(Sale sale, String query,
+    {bool buyerOnly = false}) {
   final q = query.trim().toLowerCase();
   if (q.isEmpty) {
     return const SaleSearchMatch(byPerson: false, itemQuery: '', items: []);
@@ -68,7 +70,9 @@ SaleSearchMatch? matchSaleSearch(Sale sale, String query) {
     return person;
   }
 
-  final names = '${sale.buyerName ?? ''} ${sale.referrerName ?? ''}'
+  final names = (buyerOnly
+          ? (sale.buyerName ?? '')
+          : '${sale.buyerName ?? ''} ${sale.referrerName ?? ''}')
       .toLowerCase();
   final nameWords = names
       .split(RegExp(r'[^a-z0-9ऀ-ॿ]+'))
@@ -111,4 +115,32 @@ SaleSearchMatch? matchSaleSearch(Sale sale, String query) {
   // The full name typed with spaces or partly ("ram kumar").
   if (names.contains(q)) return person;
   return null;
+}
+
+/// The search over a whole list of sales. When a name in the search is a
+/// buyer's, only that buyer's bills are found — not every bill a plumber
+/// or painter of the same name brought. The plumber/painter is searched
+/// only when no buyer goes by that name. Returns each match, in [sales]'
+/// order, and whether names were taken as buyers only.
+({List<(Sale, SaleSearchMatch)> results, bool buyerOnly}) searchSales(
+    List<Sale> sales, String query) {
+  if (query.trim().isEmpty) {
+    return (
+      results: [
+        for (final s in sales)
+          (s, const SaleSearchMatch(byPerson: false, itemQuery: '', items: []))
+      ],
+      buyerOnly: false,
+    );
+  }
+  List<(Sale, SaleSearchMatch)> run(bool buyerOnly) => [
+        for (final s in sales)
+          if (matchSaleSearch(s, query, buyerOnly: buyerOnly) case final m?)
+            (s, m)
+      ];
+  final byBuyer = run(true);
+  if (byBuyer.any((r) => r.$2.byPerson)) {
+    return (results: byBuyer, buyerOnly: true);
+  }
+  return (results: run(false), buyerOnly: false);
 }

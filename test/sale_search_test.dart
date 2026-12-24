@@ -68,4 +68,16 @@ void main() {
     expect(matchSaleSearch(ramesh, '43210'), isNotNull);
     expect(matchSaleSearch(ramesh, '9876543210 elbow')?.items.length, 2);
   });
+
+  test('a buyer name beats a painter of the same name', () {
+    final manohar = _sale(201, 'Manohar', [_item('Roller', '9 Inch')]);
+    final viaPainter =
+        _sale(202, 'Raju', [_item('Roller', '9 Inch')], plumber: 'Manohar');
+    final plain = _sale(203, null, [_item('Roller', '4 Inch')]);
+    final found = searchSales([manohar, viaPainter, plain], 'manohar roller');
+    expect(found.results.map((r) => r.$1.invoiceNumber), [201]);
+    // No buyer called Sonu: the plumber is searched instead.
+    final sonu = searchSales([ramesh, other], 'sonu tee');
+    expect(sonu.results.map((r) => r.$1.invoiceNumber), [101]);
+  });
 }
