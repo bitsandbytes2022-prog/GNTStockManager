@@ -45,6 +45,15 @@ class _ProductListScreenState extends State<ProductListScreen> {
   Map<String, List<String>> _subcategories = {};
   String? _selectedSubcategory; // null means "All" within the category
 
+  // Marks the "No subcategory" choice: products in the category that have
+  // no subcategory set.
+  static const String _noSubcategory = '\u0000none';
+
+  // The latest product list, so the category and subcategory filters can
+  // list what is really in stock (with counts), not only what Settings has.
+  List<Product> _catalogProducts = const [];
+  String _catalogSignature = '';
+
   // Quick category rail — same fast PPR/CPVC/PVC/GI narrowing used on the
   // record sale screen, for browsing without touching the general filters.
   static const List<String> _quickCategories = ['PPR', 'CPVC', 'PVC', 'GI'];
@@ -101,6 +110,125 @@ class _ProductListScreenState extends State<ProductListScreen> {
     return kIsWeb ? 20 : 16;
   }
 
+  /// Keeps [_catalogProducts] in step with the products on screen, and
+  /// rebuilds the header only when the categories or counts really change.
+  void _syncCatalog(List<Product> products) {
+    if (identical(products, _catalogProducts)) return;
+    _catalogProducts = products;
+    final counts = <String, int>{};
+    for (final p in products) {
+      final key = '${p.category.trim().toLowerCase()}|'
+          '${(p.subcategory ?? '').trim().toLowerCase()}';
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+    final keys = counts.keys.toList()..sort();
+    final signature = keys.map((k) => '$k=${counts[k]}').join(',');
+    if (signature == _catalogSignature) return;
+    _catalogSignature = signature;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  /// Categories to filter by, with how many products each has: the ones
+  /// from Settings first (in their order), then any other category that
+  /// products use. Empty categories are left out once products have loaded.
+  List<MapEntry<String, int>> _categoryCounts() {
+    final counts = <String, int>{};
+    final names = <String, String>{};
+    for (final p in _catalogProducts) {
+      final name = p.category.trim();
+      if (name.isEmpty) continue;
+      final key = name.toLowerCase();
+      counts[key] = (counts[key] ?? 0) + 1;
+      names.putIfAbsent(key, () => name);
+    }
+    final loaded = _catalogProducts.isNotEmpty;
+    final seen = <String>{};
+    final result = <MapEntry<String, int>>[];
+    for (final c in _categories) {
+      final key = c.trim().toLowerCase();
+      if (key.isEmpty || !seen.add(key)) continue;
+      final n = counts[key] ?? 0;
+      if (loaded && n == 0) continue;
+      result.add(MapEntry(c, n));
+    }
+    final extras = counts.keys.where((k) => !seen.contains(k)).toList()
+      ..sort();
+    for (final k in extras) {
+      result.add(MapEntry(names[k]!, counts[k]!));
+    }
+    return result;
+  }
+
+  /// Subcategories inside [category], with product counts: Settings ones
+  /// first, then any others products use, then "No subcategory" when some
+  /// products in the category have none (only if there are real ones too).
+  List<MapEntry<String, int>> _subcategoryCounts(String category) {
+    final catKey = category.trim().toLowerCase();
+    final counts = <String, int>{};
+    final names = <String, String>{};
+    var none = 0;
+    for (final p in _catalogProducts) {
+      if (p.category.trim().toLowerCase() != catKey) continue;
+      final sub = (p.subcategory ?? '').trim();
+      if (sub.isEmpty) {
+        none++;
+        continue;
+      }
+      final key = sub.toLowerCase();
+      counts[key] = (counts[key] ?? 0) + 1;
+      names.putIfAbsent(key, () => sub);
+    }
+    final settingsSubs = <String>[
+      for (final e in _subcategories.entries)
+        if (e.key.trim().toLowerCase() == catKey) ...e.value,
+    ];
+    final loaded = _catalogProducts.isNotEmpty;
+    final seen = <String>{};
+    final result = <MapEntry<String, int>>[];
+    for (final sub in settingsSubs) {
+      final key = sub.trim().toLowerCase();
+      if (key.isEmpty || !seen.add(key)) continue;
+      final n = counts[key] ?? 0;
+      if (loaded && n == 0) continue;
+      result.add(MapEntry(sub, n));
+    }
+    final extras = counts.keys.where((k) => !seen.contains(k)).toList()
+      ..sort();
+    for (final k in extras) {
+      result.add(MapEntry(names[k]!, counts[k]!));
+    }
+    if (result.isNotEmpty && none > 0) {
+      result.add(MapEntry(_noSubcategory, none));
+    }
+    return result;
+  }
+
+  String _subcategoryLabel(String sub) =>
+      sub == _noSubcategory ? 'No subcategory' : sub;
+
+  /// Picks a category (null = all). Leaves the PPR/CPVC/PVC/GI quick mode,
+  /// which would otherwise hide the filtered list.
+  void _selectCategory(String? category, {String? subcategory}) {
+    setState(() {
+      _selectedCategory = category;
+      _selectedSubcategory = category == null ? null : subcategory;
+      _quickCategory = null;
+      _quickGiType = null;
+      _quickSize = null;
+    });
+  }
+
+  void _selectSubcategory(String? subcategory) {
+    setState(() {
+      _selectedSubcategory = subcategory;
+      _quickCategory = null;
+      _quickGiType = null;
+      _quickSize = null;
+    });
+  }
+
   List<Product> _filterProducts(List<Product> products) {
     var filtered = products;
 
@@ -112,11 +240,15 @@ class _ProductListScreenState extends State<ProductListScreen> {
     }
 
     // Filter by subcategory (only meaningful within a selected category)
-    if (_selectedSubcategory != null) {
+    if (_selectedSubcategory == _noSubcategory) {
+      filtered = filtered
+          .where((p) => (p.subcategory ?? '').trim().isEmpty)
+          .toList();
+    } else if (_selectedSubcategory != null) {
       filtered = filtered
           .where((p) =>
-              (p.subcategory ?? '').toLowerCase() ==
-              _selectedSubcategory!.toLowerCase())
+              (p.subcategory ?? '').trim().toLowerCase() ==
+              _selectedSubcategory!.trim().toLowerCase())
           .toList();
     }
 
@@ -191,6 +323,8 @@ class _ProductListScreenState extends State<ProductListScreen> {
       } else {
         _quickCategory = category;
         _quickGiType = category == 'GI' ? 'Fitting' : null;
+        _selectedCategory = null;
+        _selectedSubcategory = null;
       }
       _quickSize = null;
     });
@@ -302,16 +436,17 @@ class _ProductListScreenState extends State<ProductListScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (context) => _CategoryFilterSheet(
-        categories: _categories,
+      builder: (sheetContext) => _CategoryFilterSheet(
+        categories: _categoryCounts(),
+        subcategoriesFor: _subcategoryCounts,
+        subcategoryLabel: _subcategoryLabel,
+        totalCount: _catalogProducts.length,
         selectedCategory: _selectedCategory,
+        selectedSubcategory: _selectedSubcategory,
         getCategoryColor: _getCategoryColor,
-        onCategorySelected: (category) {
-          setState(() {
-            _selectedCategory = category;
-            _selectedSubcategory = null;
-          });
-          Navigator.pop(context);
+        onSelected: (category, subcategory) {
+          _selectCategory(category, subcategory: subcategory);
+          Navigator.pop(sheetContext);
         },
       ),
     );
@@ -684,17 +819,16 @@ class _ProductListScreenState extends State<ProductListScreen> {
                   ],
                 ),
 
-                // Category Chips (Desktop & Tablet) + Active Filters
-                if (isDesktop || isTablet) ...[
-                  const SizedBox(height: 16),
-                  _buildCategoryChipsRow(),
-                ],
+                // Category chips — a wrapping set on wide screens, one
+                // sideways-scrolling line on phones.
+                const SizedBox(height: 14),
+                _buildCategoryChipsRow(scroll: !isDesktop && !isTablet),
 
                 // Subcategory chips (any layout) — shown when the selected
                 // category has subcategories defined.
                 if (_subcategoryChipsVisible) ...[
                   const SizedBox(height: 12),
-                  _buildSubcategoryChipsRow(),
+                  _buildSubcategoryChipsRow(scroll: !isDesktop && !isTablet),
                 ],
 
                 // Active filters row (Mobile)
@@ -737,8 +871,22 @@ class _ProductListScreenState extends State<ProductListScreen> {
   bool get _subcategoryChipsVisible {
     final cat = _selectedCategory;
     if (cat == null) return false;
-    final subs = _subcategories[cat];
-    return subs != null && subs.isNotEmpty;
+    return _subcategoryCounts(cat).isNotEmpty;
+  }
+
+  /// Chips in one line that scrolls sideways (phones), or wrapped.
+  Widget _chipLine(List<Widget> chips, {required bool scroll}) {
+    if (!scroll) {
+      return Wrap(spacing: 8, runSpacing: 8, children: chips);
+    }
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (final chip in chips) ...[chip, const SizedBox(width: 8)],
+        ],
+      ),
+    );
   }
 
   /// One filter chip in the shared style: white with a hairline border,
@@ -749,6 +897,7 @@ class _ProductListScreenState extends State<ProductListScreen> {
     required VoidCallback onTap,
     Color color = AppColors.blue,
     IconData? icon,
+    int? count,
   }) {
     return AnimatedContainer(
       duration: AppMotion.fast,
@@ -788,6 +937,17 @@ class _ProductListScreenState extends State<ProductListScreen> {
                   fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                 ),
               ),
+              if (count != null) ...[
+                const SizedBox(width: 5),
+                Text(
+                  '$count',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: selected ? color : AppColors.textMuted,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -795,76 +955,82 @@ class _ProductListScreenState extends State<ProductListScreen> {
     );
   }
 
-  Widget _buildSubcategoryChipsRow() {
-    final subs = _subcategories[_selectedCategory] ?? const [];
+  Widget _buildSubcategoryChipsRow({bool scroll = false}) {
+    final category = _selectedCategory!;
+    final subs = _subcategoryCounts(category);
+    final total = subs.fold<int>(0, (sum, e) => sum + e.value);
+    final color = _getCategoryColor(category);
 
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: [
+    return _chipLine(
+      [
         _filterChip(
-          label: 'All',
-          icon: Icons.grid_view,
+          label: 'All ${category.toUpperCase()}',
+          icon: Icons.subdirectory_arrow_right,
+          color: color,
+          count: _catalogProducts.isEmpty ? null : total,
           selected: _selectedSubcategory == null,
-          onTap: () => setState(() => _selectedSubcategory = null),
+          onTap: () => _selectSubcategory(null),
         ),
         for (final sub in subs)
           _filterChip(
-            label: sub,
-            icon: Icons.account_tree_outlined,
-            selected: _selectedSubcategory == sub,
-            onTap: () => setState(() {
-              _selectedSubcategory = _selectedSubcategory == sub ? null : sub;
-            }),
+            label: _subcategoryLabel(sub.key),
+            icon: sub.key == _noSubcategory
+                ? Icons.remove_circle_outline
+                : Icons.account_tree_outlined,
+            color: color,
+            count: _catalogProducts.isEmpty ? null : sub.value,
+            selected: _selectedSubcategory?.toLowerCase() ==
+                sub.key.toLowerCase(),
+            onTap: () => _selectSubcategory(
+                _selectedSubcategory?.toLowerCase() == sub.key.toLowerCase()
+                    ? null
+                    : sub.key),
           ),
       ],
+      scroll: scroll,
     );
   }
 
-  Widget _buildCategoryChipsRow() {
+  Widget _buildCategoryChipsRow({bool scroll = false}) {
     if (_isLoadingCategories) {
-      return Wrap(
-        spacing: 8,
-        children: [
+      return _chipLine(
+        [
           for (var i = 0; i < 6; i++)
             const ShimmerBox(width: 84, height: 32, radius: 20),
         ],
+        scroll: scroll,
       );
     }
 
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: [
+    final loaded = _catalogProducts.isNotEmpty;
+    return _chipLine(
+      [
         _filterChip(
           label: 'All',
           icon: Icons.grid_view,
+          count: loaded ? _catalogProducts.length : null,
           selected: _selectedCategory == null,
-          onTap: () => setState(() {
-            _selectedCategory = null;
-            _selectedSubcategory = null;
-          }),
+          onTap: () => _selectCategory(null),
         ),
-        for (final category in _categories)
+        for (final entry in _categoryCounts())
           _filterChip(
-            label: category.toUpperCase(),
-            color: _getCategoryColor(category),
+            label: entry.key.toUpperCase(),
+            color: _getCategoryColor(entry.key),
+            count: loaded ? entry.value : null,
             selected:
-                _selectedCategory?.toLowerCase() == category.toLowerCase(),
-            onTap: () => setState(() {
-              final isSelected =
-                  _selectedCategory?.toLowerCase() == category.toLowerCase();
-              _selectedCategory = isSelected ? null : category;
-              _selectedSubcategory = null;
-            }),
+                _selectedCategory?.toLowerCase() == entry.key.toLowerCase(),
+            onTap: () => _selectCategory(
+                _selectedCategory?.toLowerCase() == entry.key.toLowerCase()
+                    ? null
+                    : entry.key),
           ),
       ],
+      scroll: scroll,
     );
   }
 
   Widget _buildActiveFiltersRow() {
-    final hasFilters = _selectedCategory != null ||
-        showPurchasePrices ||
+    final hasFilters = showPurchasePrices ||
         _currentSortOption != ProductSortOption.newest;
 
     if (!hasFilters) {
@@ -875,29 +1041,6 @@ class _ProductListScreenState extends State<ProductListScreen> {
       scrollDirection: Axis.horizontal,
       child: Row(
         children: [
-          // Selected Category
-          if (_selectedCategory != null)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: Chip(
-                avatar: Icon(
-                  Icons.category,
-                  size: 16,
-                  color: _getCategoryColor(_selectedCategory!),
-                ),
-                label: Text(_selectedCategory!.toUpperCase()),
-                onDeleted: () {
-                  setState(() {
-                    _selectedCategory = null;
-                    _selectedSubcategory = null;
-                  });
-                },
-                deleteIcon: const Icon(Icons.close, size: 16),
-                backgroundColor: Colors.white,
-                side: BorderSide.none,
-              ),
-            ),
-
           // Sort indicator
           Chip(
             avatar: Icon(
@@ -975,6 +1118,7 @@ class _ProductListScreenState extends State<ProductListScreen> {
         }
 
         final products = snapshot.data ?? [];
+        _syncCatalog(products);
         if (_quickCategory != null) {
           return _buildQuickGrid(products);
         }
@@ -998,6 +1142,7 @@ class _ProductListScreenState extends State<ProductListScreen> {
         }
 
         final products = snapshot.data ?? [];
+        _syncCatalog(products);
         if (_quickCategory != null) {
           return _buildQuickGrid(products);
         }
@@ -1221,6 +1366,7 @@ class _ProductListScreenState extends State<ProductListScreen> {
             Text(
               _selectedCategory != null
                   ? 'No products in ${_selectedCategory!.toUpperCase()}'
+                      '${_selectedSubcategory != null ? ' › ${_subcategoryLabel(_selectedSubcategory!)}' : ''}'
                   : _searchQuery.isEmpty
                   ? 'No products yet'
                   : 'No products found',
@@ -1391,16 +1537,24 @@ class _ProductListScreenState extends State<ProductListScreen> {
 
 /// Mobile Category Filter Sheet with Grid Layout and Search
 class _CategoryFilterSheet extends StatefulWidget {
-  final List<String> categories;
+  final List<MapEntry<String, int>> categories;
+  final List<MapEntry<String, int>> Function(String category) subcategoriesFor;
+  final String Function(String sub) subcategoryLabel;
+  final int totalCount;
   final String? selectedCategory;
+  final String? selectedSubcategory;
   final Color Function(String) getCategoryColor;
-  final Function(String?) onCategorySelected;
+  final void Function(String? category, String? subcategory) onSelected;
 
   const _CategoryFilterSheet({
     required this.categories,
+    required this.subcategoriesFor,
+    required this.subcategoryLabel,
+    required this.totalCount,
     required this.selectedCategory,
+    required this.selectedSubcategory,
     required this.getCategoryColor,
-    required this.onCategorySelected,
+    required this.onSelected,
   });
 
   @override
@@ -1409,25 +1563,21 @@ class _CategoryFilterSheet extends StatefulWidget {
 
 class _CategoryFilterSheetState extends State<_CategoryFilterSheet> {
   final TextEditingController _searchController = TextEditingController();
-  List<String> _filteredCategories = [];
+  String _query = '';
+
+  /// The category whose subcategories are open, or null for the list of
+  /// categories. Opens on the selected category when it has subcategories.
+  String? _openCategory;
 
   @override
   void initState() {
     super.initState();
-    _filteredCategories = widget.categories;
-    _searchController.addListener(_filterCategories);
-  }
-
-  void _filterCategories() {
-    final query = _searchController.text.toLowerCase();
-    setState(() {
-      if (query.isEmpty) {
-        _filteredCategories = widget.categories;
-      } else {
-        _filteredCategories = widget.categories
-            .where((cat) => cat.toLowerCase().contains(query))
-            .toList();
-      }
+    final selected = widget.selectedCategory;
+    if (selected != null && widget.subcategoriesFor(selected).isNotEmpty) {
+      _openCategory = selected;
+    }
+    _searchController.addListener(() {
+      setState(() => _query = _searchController.text.trim().toLowerCase());
     });
   }
 
@@ -1437,28 +1587,49 @@ class _CategoryFilterSheetState extends State<_CategoryFilterSheet> {
     super.dispose();
   }
 
+  bool _same(String? a, String? b) =>
+      a != null && b != null && a.toLowerCase() == b.toLowerCase();
+
+  void _tapCategory(String category) {
+    if (widget.subcategoriesFor(category).isEmpty) {
+      widget.onSelected(category, null);
+      return;
+    }
+    _searchController.clear();
+    setState(() => _openCategory = category);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final open = _openCategory;
     return DraggableScrollableSheet(
       initialChildSize: 0.7,
-      minChildSize: 0.5,
+      minChildSize: 0.4,
       maxChildSize: 0.95,
       expand: false,
       builder: (context, scrollController) {
-        return Container(
-          padding: const EdgeInsets.all(20),
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Header
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
-                    'Filter by Category',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
+                  if (open != null)
+                    IconButton(
+                      icon: const Icon(Icons.arrow_back),
+                      tooltip: 'All categories',
+                      onPressed: () {
+                        _searchController.clear();
+                        setState(() => _openCategory = null);
+                      },
+                    ),
+                  Expanded(
+                    child: Text(
+                      open == null ? 'Filter by category' : open.toUpperCase(),
+                      style: const TextStyle(
+                          fontSize: 19, fontWeight: FontWeight.bold),
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                   IconButton(
@@ -1467,19 +1638,19 @@ class _CategoryFilterSheetState extends State<_CategoryFilterSheet> {
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
-
-              // Search bar
+              const SizedBox(height: 8),
               TextField(
                 controller: _searchController,
                 decoration: InputDecoration(
-                  hintText: 'Search categories...',
+                  hintText: open == null
+                      ? 'Search category or subcategory...'
+                      : 'Search subcategories...',
                   prefixIcon: const Icon(Icons.search, size: 20),
-                  suffixIcon: _searchController.text.isNotEmpty
+                  suffixIcon: _query.isNotEmpty
                       ? IconButton(
-                    icon: const Icon(Icons.clear, size: 20),
-                    onPressed: () => _searchController.clear(),
-                  )
+                          icon: const Icon(Icons.clear, size: 20),
+                          onPressed: () => _searchController.clear(),
+                        )
                       : null,
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
@@ -1488,52 +1659,17 @@ class _CategoryFilterSheetState extends State<_CategoryFilterSheet> {
                   filled: true,
                   fillColor: Colors.grey[100],
                   contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
-                  ),
+                      horizontal: 16, vertical: 12),
                   isDense: true,
                 ),
               ),
-              const SizedBox(height: 16),
-
-              // Grid of categories
+              const SizedBox(height: 8),
               Expanded(
-                child: GridView.builder(
+                child: ListView(
                   controller: scrollController,
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 3,
-                    crossAxisSpacing: 12,
-                    mainAxisSpacing: 12,
-                    childAspectRatio: 1.0,
-                  ),
-                  itemCount: _filteredCategories.length + 1, // +1 for "All"
-                  itemBuilder: (context, index) {
-                    // All Categories card
-                    if (index == 0) {
-                      final isSelected = widget.selectedCategory == null;
-                      return _buildCategoryCard(
-                        label: 'All',
-                        icon: Icons.grid_view,
-                        color: Colors.grey,
-                        isSelected: isSelected,
-                        onTap: () => widget.onCategorySelected(null),
-                      );
-                    }
-
-                    // Individual category cards
-                    final category = _filteredCategories[index - 1];
-                    final isSelected = widget.selectedCategory?.toLowerCase() ==
-                        category.toLowerCase();
-                    final color = widget.getCategoryColor(category);
-
-                    return _buildCategoryCard(
-                      label: category,
-                      icon: Icons.category,
-                      color: color,
-                      isSelected: isSelected,
-                      onTap: () => widget.onCategorySelected(category),
-                    );
-                  },
+                  children: open == null
+                      ? _categoryRows()
+                      : _subcategoryRows(open),
                 ),
               ),
             ],
@@ -1543,70 +1679,160 @@ class _CategoryFilterSheetState extends State<_CategoryFilterSheet> {
     );
   }
 
-  Widget _buildCategoryCard({
+  List<Widget> _categoryRows() {
+    final rows = <Widget>[];
+    if (_query.isEmpty) {
+      rows.add(_row(
+        label: 'All products',
+        count: widget.totalCount,
+        color: Colors.grey,
+        icon: Icons.grid_view,
+        selected: widget.selectedCategory == null,
+        onTap: () => widget.onSelected(null, null),
+      ));
+    }
+    final subMatches = <Widget>[];
+    for (final entry in widget.categories) {
+      final category = entry.key;
+      final color = widget.getCategoryColor(category);
+      final subs = widget.subcategoriesFor(category);
+      if (_query.isEmpty || category.toLowerCase().contains(_query)) {
+        rows.add(_row(
+          label: category.toUpperCase(),
+          count: entry.value,
+          color: color,
+          icon: Icons.category,
+          selected: _same(widget.selectedCategory, category),
+          subtitle: subs.isEmpty ? null : '${subs.length} subcategories',
+          trailingArrow: subs.isNotEmpty,
+          onTap: () => _tapCategory(category),
+        ));
+      }
+      // While searching, subcategories that match are listed too, so
+      // "elbow" finds "Sanitary › Elbow" in one step.
+      if (_query.isNotEmpty) {
+        for (final sub in subs) {
+          final label = widget.subcategoryLabel(sub.key);
+          if (!label.toLowerCase().contains(_query)) continue;
+          subMatches.add(_row(
+            label: label,
+            subtitle: category.toUpperCase(),
+            count: sub.value,
+            color: color,
+            icon: Icons.account_tree_outlined,
+            selected: _same(widget.selectedCategory, category) &&
+                _same(widget.selectedSubcategory, sub.key),
+            onTap: () => widget.onSelected(category, sub.key),
+          ));
+        }
+      }
+    }
+    rows.addAll(subMatches);
+    if (rows.isEmpty) {
+      rows.add(const Padding(
+        padding: EdgeInsets.all(24),
+        child: Center(child: Text('Nothing matches')),
+      ));
+    }
+    return rows;
+  }
+
+  List<Widget> _subcategoryRows(String category) {
+    final color = widget.getCategoryColor(category);
+    final subs = widget.subcategoriesFor(category);
+    final total = widget.categories
+        .firstWhere((e) => _same(e.key, category),
+            orElse: () => MapEntry(category, 0))
+        .value;
+    final inCategory = _same(widget.selectedCategory, category);
+    return [
+      if (_query.isEmpty)
+        _row(
+          label: 'All ${category.toUpperCase()}',
+          count: total,
+          color: color,
+          icon: Icons.grid_view,
+          selected: inCategory && widget.selectedSubcategory == null,
+          onTap: () => widget.onSelected(category, null),
+        ),
+      for (final sub in subs)
+        if (_query.isEmpty ||
+            widget.subcategoryLabel(sub.key).toLowerCase().contains(_query))
+          _row(
+            label: widget.subcategoryLabel(sub.key),
+            count: sub.value,
+            color: color,
+            icon: Icons.account_tree_outlined,
+            selected: inCategory && _same(widget.selectedSubcategory, sub.key),
+            onTap: () => widget.onSelected(category, sub.key),
+          ),
+    ];
+  }
+
+  Widget _row({
     required String label,
-    required IconData icon,
+    required int count,
     required Color color,
-    required bool isSelected,
+    required IconData icon,
+    required bool selected,
     required VoidCallback onTap,
+    String? subtitle,
+    bool trailingArrow = false,
   }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        decoration: BoxDecoration(
-          color: isSelected ? color.withOpacity(0.2) : Colors.grey[50],
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: isSelected ? color : Colors.grey.shade300,
-            width: isSelected ? 2.5 : 1,
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Material(
+        color: selected ? color.withValues(alpha: 0.12) : Colors.grey[50],
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(
+            color: selected ? color : Colors.grey.shade300,
+            width: selected ? 1.6 : 1,
           ),
         ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            // Icon with background
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: isSelected ? color.withOpacity(0.3) : color.withOpacity(0.1),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                icon,
-                color: color,
-                size: 28,
-              ),
+        child: ListTile(
+          dense: true,
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12)),
+          onTap: onTap,
+          leading: CircleAvatar(
+            radius: 16,
+            backgroundColor: color.withValues(alpha: 0.15),
+            child: Icon(icon, size: 17, color: color),
+          ),
+          title: Text(
+            label,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: selected ? FontWeight.bold : FontWeight.w600,
+              color: selected ? color : Colors.black87,
             ),
-            const SizedBox(height: 8),
-
-            // Label
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: Text(
-                label.toUpperCase(),
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: subtitle == null
+              ? null
+              : Text(subtitle, style: const TextStyle(fontSize: 11)),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '$count',
                 style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
-                  color: isSelected ? color : Colors.black87,
-                ),
-                textAlign: TextAlign.center,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-
-            // Check indicator
-            if (isSelected)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Icon(
-                  Icons.check_circle,
-                  color: color,
-                  size: 16,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.grey[700],
                 ),
               ),
-          ],
+              if (selected) ...[
+                const SizedBox(width: 6),
+                Icon(Icons.check_circle, size: 18, color: color),
+              ],
+              if (trailingArrow) ...[
+                const SizedBox(width: 4),
+                const Icon(Icons.chevron_right, size: 20),
+              ],
+            ],
+          ),
         ),
       ),
     );
