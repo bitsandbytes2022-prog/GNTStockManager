@@ -283,13 +283,28 @@ List<T> rankBySearch<T>(
   return [for (final e in scored) e.$3];
 }
 
-/// [products] matching [query], best match first.
-List<Product> searchProducts(List<Product> products, String query) =>
-    rankBySearch<Product>(
-      products,
-      query,
-      name: (p) => p.name,
-      size: (p) => p.size,
-      category: (p) => p.category,
-      subcategory: (p) => p.subcategory,
-    );
+/// True when [query] is [product]'s rack, however it is typed: "A3",
+/// "a-3", "rack a3" all find rack "A3".
+bool matchesRack(Product product, String query) {
+  final rack = product.rack;
+  if (rack == null || rack.trim().isEmpty) return false;
+  final q = Product.rackKey(query);
+  return q.isNotEmpty && q == Product.rackKey(rack);
+}
+
+/// [products] matching [query], best match first. Products in the rack the
+/// query names come first.
+List<Product> searchProducts(List<Product> products, String query) {
+  final inRack = [for (final p in products) if (matchesRack(p, query)) p];
+  final ranked = rankBySearch<Product>(
+    products,
+    query,
+    name: (p) => p.name,
+    size: (p) => p.size,
+    category: (p) => p.category,
+    subcategory: (p) => p.subcategory,
+  );
+  if (inRack.isEmpty) return ranked;
+  final ids = {for (final p in inRack) p.id};
+  return [...inRack, ...ranked.where((p) => !ids.contains(p.id))];
+}

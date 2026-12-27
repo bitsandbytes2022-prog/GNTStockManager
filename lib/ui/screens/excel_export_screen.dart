@@ -558,6 +558,7 @@ class _ExcelExportScreenState extends State<ExcelExportScreen> {
       case 'name':           return TextCellValue(p.name);
       case 'size':           return TextCellValue(p.size);
       case 'category':       return TextCellValue(p.category);
+      case 'rack':           return TextCellValue(p.rack ?? '');
       case 'purchasePrice':  return DoubleCellValue(p.purchasePrice);
       case 'margin':         return TextCellValue('${margin.toStringAsFixed(2)}%');
       case 'salePrice':      return DoubleCellValue(double.parse(salePrice.toStringAsFixed(2)));
@@ -576,7 +577,7 @@ class _ExcelExportScreenState extends State<ExcelExportScreen> {
   }
 
   bool _isNumericKey(String key) =>
-      key != 'name' && key != 'size' && key != 'category' &&
+      key != 'name' && key != 'size' && key != 'category' && key != 'rack' &&
       key != 'margin' && key != 'gst' && key != 'discountReceived' &&
       key != 'sellingDiscount';
 

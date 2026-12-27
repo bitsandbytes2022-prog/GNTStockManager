@@ -9,8 +9,11 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
 import '../../models/sale_model.dart';
+import '../../models/estimate_model.dart';
+import '../../services/estimate_service.dart';
 import '../../services/sales_service.dart';
 import '../../services/settings_service.dart';
+import '../../utils/upi_pdf.dart';
 import '../../utils/amount_in_words.dart';
 import '../../utils/bank_details.dart';
 import '../theme/app_theme.dart';
@@ -412,6 +415,86 @@ class _SalesListScreenState extends State<SalesListScreen> {
     }
   }
 
+  /// "Convert to Estimate" on a sale: either move it to Estimates (the
+  /// sale is removed and its stock goes back — it was only a quote), or
+  /// just print it as an estimate and keep the sale.
+  Future<void> _convertSaleToEstimate(Sale sale) async {
+    final hasPayments = sale.isCredit && sale.payments.isNotEmpty;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text('Convert bill #${sale.invoiceNumber} to estimate'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              enabled: !hasPayments,
+              leading: const Icon(Icons.move_up, color: Color(0xFF7C4DFF)),
+              title: const Text('Move to Estimates'),
+              subtitle: Text(hasPayments
+                  ? 'Not possible: payments are recorded on this credit bill.'
+                  : 'Removes this sale and puts its stock back. Sell it '
+                      'later with "Convert to Sale".'),
+              onTap: hasPayments ? null : () => Navigator.pop(ctx, 'move'),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.print_outlined),
+              title: const Text('Only print as estimate'),
+              subtitle: const Text('Keeps the sale; stock stays as it is.'),
+              onTap: () => Navigator.pop(ctx, 'print'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel')),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'print') {
+      await _showPrintOptions(sale, isEstimate: true);
+      return;
+    }
+    try {
+      // Estimate first, so nothing is lost if removing the sale fails.
+      final estimate = await EstimateService().save(Estimate(
+        id: '',
+        number: 0,
+        createdAt: DateTime.now(),
+        items: sale.items,
+        totalAmount: sale.totalAmount,
+        discountAmount: sale.discountAmount,
+        isWholesale: sale.isWholesale,
+        partyId: sale.partyId,
+        buyerName: sale.buyerName,
+        buyerPhone: sale.buyerPhone,
+        buyerAddress: sale.buyerAddress,
+        notes: sale.notes,
+      ));
+      await _salesService.deleteSale(sale.id, sale.items);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Bill #${sale.invoiceNumber} moved to estimate '
+            '${estimate.label} — stock put back'),
+        backgroundColor: Colors.green,
+        behavior: SnackBarBehavior.floating,
+      ));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Could not move to estimate: $e'),
+        backgroundColor: Colors.red,
+        behavior: SnackBarBehavior.floating,
+      ));
+    }
+  }
+
   Future<void> _recordPayment(Sale sale) async {
     final amountController = TextEditingController(
       text: sale.amountDue.toStringAsFixed(2),
@@ -529,8 +612,9 @@ class _SalesListScreenState extends State<SalesListScreen> {
   Future<void> _sharePdf(Sale sale) async {
     try {
       final showBankDetails = await SettingsService().getShowBankDetails();
-      final pdf =
-          await _generateInvoicePdf(sale, showBankDetails: showBankDetails);
+      final showUpiQr = await SettingsService().getShowUpiQr();
+      final pdf = await _generateInvoicePdf(sale,
+          showBankDetails: showBankDetails, showUpiQr: showUpiQr);
       await Printing.sharePdf(
         bytes: await pdf.save(),
         filename: 'Invoice-${sale.invoiceNumber}.pdf',
@@ -731,6 +815,7 @@ class _SalesListScreenState extends State<SalesListScreen> {
 
   Future<void> _showPrintOptions(Sale sale, {bool isEstimate = false}) async {
     var showBankDetails = await SettingsService().getShowBankDetails();
+    var showUpiQr = await SettingsService().getShowUpiQr();
     if (!mounted) return;
     await showModalBottomSheet(
       context: context,
@@ -757,6 +842,22 @@ class _SalesListScreenState extends State<SalesListScreen> {
                   onChanged: (value) {
                     setSheetState(() => showBankDetails = value);
                     SettingsService().setShowBankDetails(value);
+                  },
+                ),
+              ),
+              StatefulBuilder(
+                builder: (context, setSheetState) => SwitchListTile(
+                  secondary: const Icon(Icons.qr_code_2),
+                  title: const Text('Print UPI QR (scan to pay)'),
+                  subtitle: Text(_upiQrAmountFor(sale, isEstimate: isEstimate,
+                              force: true) >
+                          0
+                      ? 'For ₹${_upiQrAmountFor(sale, isEstimate: isEstimate, force: true).toStringAsFixed(0)}'
+                      : 'Nothing due on this bill'),
+                  value: showUpiQr,
+                  onChanged: (value) {
+                    setSheetState(() => showUpiQr = value);
+                    SettingsService().setShowUpiQr(value);
                   },
                 ),
               ),
@@ -802,6 +903,7 @@ class _SalesListScreenState extends State<SalesListScreen> {
       final offsetMm = await SettingsService().getThermalOffsetMm();
       final pageLengthMm = await SettingsService().getThermalPageLengthMm();
       final showBankDetails = await SettingsService().getShowBankDetails();
+      final showUpiQr = await SettingsService().getShowUpiQr();
       final initialFormat = thermalSize != null
           ? thermalPageFormat(thermalSize,
               offsetMm: offsetMm, pageLengthMm: pageLengthMm)
@@ -820,10 +922,13 @@ class _SalesListScreenState extends State<SalesListScreen> {
               ? await _generateThermalInvoicePdf(sale, thermalSize,
                   isEstimate: isEstimate,
                   showBankDetails: showBankDetails,
+                  showUpiQr: showUpiQr,
                   offsetMm: offsetMm,
                   pageLengthMm: pageLengthMm)
               : await _generateInvoicePdf(sale,
-                  isEstimate: isEstimate, showBankDetails: showBankDetails);
+                  isEstimate: isEstimate,
+                  showBankDetails: showBankDetails,
+                  showUpiQr: showUpiQr);
           return pdf.save();
         },
       );
@@ -871,11 +976,24 @@ class _SalesListScreenState extends State<SalesListScreen> {
     return entries;
   }
 
+  /// Amount a printed UPI QR asks for: what is still due on a credit sale,
+  /// otherwise the bill total. 0 = no QR (turned off, or nothing due).
+  double _upiQrAmountFor(Sale sale,
+      {bool isEstimate = false, bool showUpiQr = false, bool force = false}) {
+    if (!showUpiQr && !force) return 0;
+    final amount =
+        !isEstimate && sale.isCredit ? sale.amountDue : sale.totalAmount;
+    return amount > 0 ? double.parse(amount.toStringAsFixed(2)) : 0;
+  }
+
   Future<pw.Document> _generateInvoicePdf(
     Sale sale, {
     bool isEstimate = false,
     bool showBankDetails = false,
+    bool showUpiQr = false,
   }) async {
+    final upiAmount = _upiQrAmountFor(sale,
+        isEstimate: isEstimate, showUpiQr: showUpiQr);
     final pdf = pw.Document(
       theme: pw.ThemeData.withFont(fontFallback: await loadUnicodeFallbackFonts()),
     );
@@ -1125,6 +1243,9 @@ class _SalesListScreenState extends State<SalesListScreen> {
             ),
 
             if (showBankDetails) bankDetailsPdfSection(_sectionBorder()),
+            if (upiAmount > 0)
+              upiQrPdfSection(upiAmount, _sectionBorder(),
+                  note: 'Bill ${sale.invoiceNumber}'),
 
             // Declaration + signature
             pw.Container(
@@ -1201,9 +1322,12 @@ class _SalesListScreenState extends State<SalesListScreen> {
     ThermalRollSize thermalSize, {
     bool isEstimate = false,
     bool showBankDetails = false,
+    bool showUpiQr = false,
     double offsetMm = 0,
     double pageLengthMm = thermalPageLengthDefaultMm,
   }) async {
+    final upiAmount = _upiQrAmountFor(sale,
+        isEstimate: isEstimate, showUpiQr: showUpiQr);
     final pdf = pw.Document(
       theme: pw.ThemeData.withFont(fontFallback: await loadUnicodeFallbackFonts()),
     );
@@ -1435,6 +1559,14 @@ class _SalesListScreenState extends State<SalesListScreen> {
                 dashedDivider(),
                 pw.SizedBox(height: 4),
                 ...bankDetailsThermalLines(),
+              ],
+
+              if (upiAmount > 0) ...[
+                pw.SizedBox(height: 4),
+                dashedDivider(),
+                pw.SizedBox(height: 4),
+                ...upiQrThermalLines(upiAmount,
+                    note: 'Bill ${sale.invoiceNumber}'),
               ],
 
               pw.SizedBox(height: 6),
@@ -2510,7 +2642,7 @@ class _SalesListScreenState extends State<SalesListScreen> {
                     onReturn: () => _returnItems(sale),
                     onSplit: () => _splitSale(sale),
                     onPrint: () => _showPrintOptions(sale),
-                    onConvertToEstimate: () => _showPrintOptions(sale, isEstimate: true),
+                    onConvertToEstimate: () => _convertSaleToEstimate(sale),
                     onRecordPayment: () => _recordPayment(sale),
                     onShare: () => _showShareOptions(sale),
                     matchedItems: _matchOf(sale)?.items ?? const [],

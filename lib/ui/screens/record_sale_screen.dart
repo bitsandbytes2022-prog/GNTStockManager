@@ -9,6 +9,7 @@ import 'dart:math' as math;
 import 'package:intl/intl.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import '../widgets/rack_dialog.dart';
 import '../widgets/buy_list_button.dart';
 import '../widgets/store_stock_button.dart';
 import '../widgets/tinting_fields.dart';
@@ -331,6 +332,10 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
   // ---- Quick-add row: pinned products, then best sellers
   List<String> _pinnedIds = [];
   List<Product>? _quickAddCache;
+
+  // "Goes with" strip: suggestions for the item last added to the cart.
+  String? _hiddenSuggestionsFor; // anchor product id the user closed
+  _CompanionIndex? _companionIndex; // built from past sales, on first use
   static const int _quickAddCount = 12;
 
   // ---- Past sales, for buyer suggestions, their last bill and last price
@@ -809,12 +814,10 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
 
   /// One tap: one more of [product] — on its last cart line, or a new line
   /// at the usual price. Paint to tint and pipes (per foot or not) open the
-  /// full dialog, as does going past the stock.
+  /// full dialog. Going past the stock is allowed in the cart (an estimate
+  /// may need more than is in stock); a real sale checks stock when saved.
   void _quickAdd(Product product) {
-    if (product.isTintable ||
-        product.feetPerPipe != null ||
-        roundQty(_cartQuantityForProduct(product.id) + 1) >
-            roundQty(product.stock)) {
+    if (product.isTintable || product.feetPerPipe != null) {
       _showQuantityDialog(product);
       return;
     }
@@ -863,6 +866,25 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
               onTap: () {
                 Navigator.pop(sheetContext);
                 _showQuantityDialog(product);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.place_outlined),
+              title: Text((product.rack ?? '').isEmpty
+                  ? 'Set rack'
+                  : 'Rack ${product.rack} — change'),
+              onTap: () async {
+                Navigator.pop(sheetContext);
+                final rack = await showRackDialog(context, product,
+                    allProducts: _allProducts);
+                if (rack == null || !mounted) return;
+                // Show it straight away; the product stream catches up.
+                setState(() {
+                  final i = _allProducts.indexWhere((p) => p.id == product.id);
+                  if (i != -1) {
+                    _allProducts[i] = _allProducts[i].copyWith(rack: rack);
+                  }
+                });
               },
             ),
             ListTile(
@@ -923,6 +945,326 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
     );
   }
 
+  // ---- "Goes with" suggestions
+
+  /// Pipe/fitting material families. Products keep these either as the
+  /// category itself or as a subcategory under "Sanitary".
+  static const List<String> _materialFamilies = [
+    'PPR', 'CPVC', 'UPVC', 'PVC', 'SWR', 'GI',
+  ];
+
+  String _familyOf(Product p) {
+    for (final f in _materialFamilies) {
+      if (_matchesQuickCategory(p, f)) return f;
+    }
+    return p.category.trim().toLowerCase();
+  }
+
+  /// "1 inch", "1\"", "1″" and "1" all become "1"; "20 mm" → "20mm".
+  static String _normSize(String size) {
+    var s = size.toLowerCase().replaceAll('″', '"').replaceAll("''", '"');
+    s = s.replaceAll(RegExp(r'\s*(inches|inch)\b'), '"');
+    s = s.replaceAll(RegExp(r'\s+'), '');
+    if (s.endsWith('"')) s = s.substring(0, s.length - 1);
+    return s;
+  }
+
+  /// A pipe diameter, not a pack size like "1L" or "10 KG".
+  static bool _isDiameterSize(String size) {
+    final s = size.toLowerCase();
+    return s.contains('"') ||
+        s.contains('″') ||
+        s.contains('inch') ||
+        RegExp(r'\d\s*mm\b').hasMatch(s) ||
+        RegExp(r'\d\s*/\s*\d').hasMatch(s);
+  }
+
+  /// Parts of a size like "1 x 3/4" (reducers, tees): ["1", "3/4"].
+  static List<String> _sizeParts(String size) => _normSize(size)
+      .split(RegExp(r'[x×*]'))
+      .map((e) => e.replaceAll('"', ''))
+      .where((e) => e.isNotEmpty)
+      .toList();
+
+  /// The product the strip suggests for: the last cart line's product.
+  Product? get _suggestionAnchor {
+    for (final key in _cartItemOrder.reversed) {
+      final id = _lineProductId[key];
+      if (id == null) continue;
+      return _findProductById(id);
+    }
+    return null;
+  }
+
+  /// Same material and same size as [anchor] (e.g. PVC 1" pipe → PVC 1"
+  /// elbow, tee, socket, and 1" x 3/4" reducers), best sellers first.
+  List<Product> _sameSizeMatches(Product anchor) {
+    if (anchor.size.trim().isEmpty || !_isDiameterSize(anchor.size)) {
+      return const [];
+    }
+    final family = _familyOf(anchor);
+    final size = _normSize(anchor.size).replaceAll('"', '');
+    final exact = <Product>[];
+    final partial = <Product>[];
+    for (final p in _allProducts) {
+      if (p.id == anchor.id || _familyOf(p) != family) continue;
+      final ps = _normSize(p.size).replaceAll('"', '');
+      if (ps == size) {
+        exact.add(p);
+      } else if (_sizeParts(p.size).length > 1 &&
+          _sizeParts(p.size).contains(size)) {
+        partial.add(p);
+      }
+    }
+    int bySold(Product a, Product b) => b.totalSold.compareTo(a.totalSold);
+    exact.sort(bySold);
+    partial.sort(bySold);
+    return [...exact, ...partial];
+  }
+
+  static String _nameKey(String name) => name.trim().toLowerCase();
+
+  static String _groupKey(Product p) =>
+      '${p.category.trim().toLowerCase()}|'
+      '${(p.subcategory ?? '').trim().toLowerCase()}';
+
+  /// Which product names share bills in past sales — by name, so every size
+  /// and shade of an item counts together ("tarpin" with "Synthetic Black"),
+  /// and by group (category + subcategory) for items with little history.
+  _CompanionIndex get _companions {
+    final cached = _companionIndex;
+    if (cached != null) return cached;
+    final byId = {for (final p in _allProducts) p.id: p};
+    final index = _CompanionIndex();
+    for (final sale in _pastSales) {
+      final names = <String>{};
+      final groups = <String>{};
+      for (final item in sale.items) {
+        if (item.productId.startsWith('custom_')) continue;
+        final product = byId[item.productId];
+        if (product == null) continue;
+        names.add(_nameKey(product.name));
+        groups.add(_groupKey(product));
+      }
+      if (names.isEmpty) continue;
+      index.bills++;
+      for (final n in names) {
+        index.nameBills[n] = (index.nameBills[n] ?? 0) + 1;
+        final co = index.nameCo.putIfAbsent(n, () => {});
+        for (final other in names) {
+          if (other != n) co[other] = (co[other] ?? 0) + 1;
+        }
+      }
+      for (final g in groups) {
+        index.groupBills[g] = (index.groupBills[g] ?? 0) + 1;
+        final co = index.groupCo.putIfAbsent(g, () => {});
+        for (final other in names) {
+          co[other] = (co[other] ?? 0) + 1;
+        }
+      }
+    }
+    // Only cache once there is history to learn from.
+    if (_pastSales.isNotEmpty && _allProducts.isNotEmpty) {
+      _companionIndex = index;
+    }
+    return index;
+  }
+
+  /// Same words except the last ("synthetic black" / "synthetic brown").
+  static bool _isOtherShade(String a, String b) {
+    final wa = a.split(RegExp(r'\s+'));
+    final wb = b.split(RegExp(r'\s+'));
+    if (wa.length < 2 || wa.length != wb.length) return false;
+    for (var i = 0; i < wa.length - 1; i++) {
+      if (wa[i] != wb[i]) return false;
+    }
+    return true;
+  }
+
+  /// Items really bought with [anchor] in past sales: on at least 2 of its
+  /// bills, on 15%+ of them, and at least 1.5× as often as on bills in
+  /// general (so items on every bill, like nails, don't crowd in). Each
+  /// comes in the anchor's size when there is one, else its best seller.
+  List<Product> _boughtWith(Product anchor, Set<String> exclude) {
+    final index = _companions;
+    if (index.bills == 0) return const [];
+    final anchorName = _nameKey(anchor.name);
+    var n = index.nameBills[anchorName] ?? 0;
+    var co = index.nameCo[anchorName] ?? const <String, int>{};
+    if (n < 3) {
+      // Little history for this item: learn from its group instead.
+      final group = _groupKey(anchor);
+      n = index.groupBills[group] ?? 0;
+      co = index.groupCo[group] ?? const <String, int>{};
+    }
+    if (n < 3) return const [];
+
+    final scored = <(String, double)>[];
+    co.forEach((name, k) {
+      if (name == anchorName || k < 2) return;
+      final pct = k / n;
+      final share = (index.nameBills[name] ?? 0) / index.bills;
+      if (pct < 0.15 || (share > 0 && pct / share < 1.5)) return;
+      scored.add((name, pct));
+    });
+    scored.sort((a, b) => b.$2.compareTo(a.$2));
+
+    final anchorSize = _normSize(anchor.size).replaceAll('"', '');
+    final anchorIsPipeSize = _isDiameterSize(anchor.size);
+    final result = <Product>[];
+    for (final (name, _) in scored) {
+      // Another shade of the same item ("Synthetic Black" → "Synthetic
+      // Brown") isn't something that goes with it.
+      if (_isOtherShade(anchorName, name)) continue;
+      final variants = _allProducts
+          .where((p) => _nameKey(p.name) == name && !exclude.contains(p.id))
+          .toList();
+      if (variants.isEmpty) continue;
+      Product? pick;
+      if (anchorSize.isNotEmpty) {
+        for (final v in variants) {
+          if (_normSize(v.size).replaceAll('"', '') == anchorSize) {
+            pick = v;
+            break;
+          }
+        }
+      }
+      // A 2" pipe needs 2" fittings: a fitting that only comes in other
+      // pipe sizes is left out rather than offered in the wrong size.
+      if (pick == null &&
+          anchorIsPipeSize &&
+          variants.any((v) => _isDiameterSize(v.size))) {
+        continue;
+      }
+      pick ??= variants.reduce((a, b) => b.totalSold > a.totalSold ? b : a);
+      result.add(pick);
+      if (result.length >= 8) break;
+    }
+    return result;
+  }
+
+  /// (same-size fittings, often bought together), both leaving out what is
+  /// already in the cart.
+  (List<Product>, List<Product>) _suggestionsFor(Product anchor) {
+    final inCart = _lineProductId.values.toSet();
+    final sameSize = _sameSizeMatches(anchor)
+        .where((p) => !inCart.contains(p.id))
+        .take(14)
+        .toList();
+    final boughtWith = _boughtWith(
+        anchor, {...inCart, ...sameSize.map((p) => p.id)});
+    return (sameSize, boughtWith);
+  }
+
+  bool get _showGoesWith {
+    final anchor = _suggestionAnchor;
+    if (anchor == null || _hiddenSuggestionsFor == anchor.id) return false;
+    final (same, bought) = _suggestionsFor(anchor);
+    return same.isNotEmpty || bought.isNotEmpty;
+  }
+
+  Widget _buildGoesWithRow() {
+    final anchor = _suggestionAnchor!;
+    final (same, bought) = _suggestionsFor(anchor);
+    Widget chip(Product p, {required bool sameSize}) {
+      return GestureDetector(
+        onLongPress: () => _showProductMenu(p),
+        onSecondaryTap: () => _showProductMenu(p),
+        child: ActionChip(
+          avatar: Icon(
+            sameSize ? Icons.straighten : Icons.people_alt_outlined,
+            size: 15,
+            color: sameSize ? AppColors.blue : const Color(0xFF7C4DFF),
+          ),
+          label: Text.rich(TextSpan(children: [
+            TextSpan(text: p.name),
+            if (p.size.trim().isNotEmpty)
+              TextSpan(
+                text: '  ${p.size}',
+                style: const TextStyle(
+                    fontWeight: FontWeight.w700, color: AppColors.blue),
+              ),
+          ])),
+          labelStyle: const TextStyle(fontSize: 12, color: AppColors.text),
+          backgroundColor: sameSize
+              ? AppColors.blueTint
+              : const Color(0xFF7C4DFF).withValues(alpha: 0.08),
+          side: BorderSide.none,
+          visualDensity: VisualDensity.compact,
+          tooltip: 'Tap: add 1 · Long-press: quantity & price',
+          onPressed: () => _quickAdd(p),
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        Tooltip(
+          message: 'Suggestions for ${anchor.name} ${anchor.size}',
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: AppColors.navy.withValues(alpha: 0.06),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('GOES WITH',
+                    style: TextStyle(
+                        fontSize: 9,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.textMuted,
+                        letterSpacing: 0.5)),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 110),
+                  child: Text(
+                    '${anchor.name} ${anchor.size}'.trim(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.navy),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: SizedBox(
+            height: 36,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: [
+                for (final p in same) ...[
+                  chip(p, sameSize: true),
+                  const SizedBox(width: 6),
+                ],
+                if (same.isNotEmpty && bought.isNotEmpty)
+                  const VerticalDivider(width: 14, indent: 8, endIndent: 8),
+                for (final p in bought) ...[
+                  chip(p, sameSize: false),
+                  const SizedBox(width: 6),
+                ],
+              ],
+            ),
+          ),
+        ),
+        IconButton(
+          tooltip: 'Hide suggestions',
+          icon: const Icon(Icons.close, size: 16),
+          visualDensity: VisualDensity.compact,
+          onPressed: () =>
+              setState(() => _hiddenSuggestionsFor = anchor.id),
+        ),
+      ],
+    );
+  }
+
   // ---- Regular customers
 
   Future<void> _loadPastSales() async {
@@ -949,6 +1291,7 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
       setState(() {
         _pastSales = real;
         _knownBuyers = buyers;
+        _companionIndex = null;
       });
     } catch (_) {
       // Suggestions are a nicety; the sale works without them.
@@ -1281,6 +1624,38 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
   /// Total quantity for [productId] summed across every cart line, or 0.
   /// Used for stock guardrails and "already N in cart" context, since a
   /// product's real commitment is the sum of all its lines, not any one.
+  /// Stock units the cart needs of [productId] beyond what is in stock
+  /// (0 when there is enough). Loose lines count in packs/pipes.
+  double _stockShortfall(String productId) {
+    final product = _findProductById(productId);
+    if (product == null) return 0;
+    double units = 0;
+    for (final key in _cartItemOrder) {
+      if (_lineProductId[key] != productId) continue;
+      units += _stockUnitsFor(product, _selectedQuantities[key] ?? 0,
+          _perFootItems[key] ?? false);
+    }
+    final short = roundQty(units - product.stock);
+    return short > 0 ? short : 0;
+  }
+
+  /// Products in the cart that need more than is in stock — every one at
+  /// once, so the stock fix dialog can offer them together. Per-foot pipe
+  /// lines are left out (their stock comes off in whole pipes later).
+  List<Product> _insufficientProducts() {
+    final Map<String, double> qtyByProduct = {};
+    for (final line in _cartLines) {
+      if (line.isPerFoot) continue;
+      qtyByProduct[line.product.id] =
+          (qtyByProduct[line.product.id] ?? 0) + line.quantity;
+    }
+    return [
+      for (final entry in qtyByProduct.entries)
+        if (roundQty(entry.value) > roundQty(_findProductById(entry.key)!.stock))
+          _findProductById(entry.key)!,
+    ];
+  }
+
   double _cartQuantityForProduct(String productId) {
     double total = 0;
     for (final key in _cartItemOrder) {
@@ -1701,8 +2076,14 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
       final p = sortedList[i];
       final score = q.score(p.name, p.size,
           category: p.category, subcategory: p.subcategory);
-      if (score == null) continue;
-      final tier = score >= 100 ? 2 : (score >= 10 ? 1 : 0);
+      final inRack = matchesRack(p, _searchQuery);
+      if (score == null && !inRack) continue;
+      // Typing a rack ("A3") lists what is in it first.
+      final tier = inRack
+          ? 3
+          : score! >= 100
+              ? 2
+              : (score >= 10 ? 1 : 0);
       scored.add((tier, i, p));
     }
     scored.sort((a, b) => a.$1 != b.$1 ? b.$1.compareTo(a.$1) : a.$2.compareTo(b.$2));
@@ -2092,7 +2473,6 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
 
               if (delta < 0 && current <= 1) return;
 
-              if (delta > 0 && !sellPerFoot && next > remainingStock) return;
 
               qtyController.text = formatQty(next);
 
@@ -2116,15 +2496,9 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
                 );
                 return;
               }
-              if (!sellPerFoot &&
-                  roundQty(alreadyElsewhere + qty) > roundQty(product.stock)) {
-                // Offer an inline stock fix instead of just blocking —
-                // covers "forgot to update stock after a restock"
-                // without losing anything already in the cart.
-                final resolved = await _resolveInsufficientStock([product]);
-                if (!resolved) return;
-                if (mounted) setState(() {});
-              }
+              // Going past the stock is allowed here — an estimate can
+              // quote more than is in stock. A real sale checks (and offers
+              // the stock fix) when it is saved.
 
               double? price = double.tryParse(priceController.text);
               if (price == null || price <= 0) {
@@ -2249,6 +2623,12 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
                                     fontWeight: FontWeight.w500,
                                   ),
                                 ),
+                                if ((product.rack ?? '').isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 2),
+                                    child: RackTag('Rack ${product.rack!}',
+                                        fontSize: 12),
+                                  ),
                                 if (alreadyElsewhere > 0)
                                   Text(
                                     'Already ${formatQty(alreadyElsewhere)}$unitSuffix in cart from earlier',
@@ -2389,12 +2769,10 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
                         ExcludeFocus(child: IconButton(
                           onPressed: () {
                             final currentVal = parseQty(qtyController.text) ?? 0;
-                            if (sellPerFoot || currentVal + 1 <= remainingStock) {
-                              qtyController.text = formatQty(currentVal + 1);
-                              qtyController.selection = TextSelection.fromPosition(
-                                TextPosition(offset: qtyController.text.length),
-                              );
-                            }
+                            qtyController.text = formatQty(currentVal + 1);
+                            qtyController.selection = TextSelection.fromPosition(
+                              TextPosition(offset: qtyController.text.length),
+                            );
                           },
                           icon: const Icon(Icons.add_circle_outline),
                           iconSize: 32,
@@ -2412,9 +2790,6 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
                               ? const <num>[0.25, 0.5, 1, 2, 5]
                               : const <num>[1, 5, 10, 25, 50])
                           .map((qty) {
-                        if (!sellPerFoot && qty > remainingStock) {
-                          return const SizedBox.shrink();
-                        }
                         return ExcludeFocus(child: ActionChip(
                           label: Text(formatQty(qty)),
                           onPressed: () {
@@ -2426,6 +2801,40 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
                         ));
                       }).toList(),
                     ),
+
+                    // More than is in stock: allowed (an estimate may quote
+                    // it), but flagged so it's clear it needs restocking.
+                    if (!sellPerFoot)
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: qtyController,
+                        builder: (context, value, _) {
+                          final typed = parseQty(value.text) ?? 0;
+                          if (typed <= remainingStock) {
+                            return const SizedBox.shrink();
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.warning_amber_rounded,
+                                    size: 16, color: Color(0xFFD97706)),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    'Only ${formatQty(remainingStock)} in stock — '
+                                    'needs restock. Fine for an estimate; a sale '
+                                    'will ask to fix the stock.',
+                                    style: const TextStyle(
+                                        fontSize: 12,
+                                        color: Color(0xFFD97706),
+                                        fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
 
                     // Price input
                     const SizedBox(height: 16),
@@ -3815,6 +4224,17 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
       return;
     }
 
+    // The cart lets quantities go past the stock (for estimates), so a
+    // real sale checks here. Mock sales don't touch stock and skip it.
+    if (!_isMockSale) {
+      final insufficientProducts = _insufficientProducts();
+      if (insufficientProducts.isNotEmpty) {
+        final resolved = await _resolveInsufficientStock(insufficientProducts);
+        if (!resolved || !mounted) return;
+        setState(() {});
+      }
+    }
+
     setState(() => _isSaving = true);
 
     try {
@@ -4206,7 +4626,12 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
             _buildRecentSearchChips(),
             const SizedBox(height: 12),
           ],
-          if (_searchQuery.isEmpty &&
+          // After something is added: what goes with it (same-size
+          // fittings, often bought together). Otherwise the quick-add row.
+          if (_showGoesWith) ...[
+            _buildGoesWithRow(),
+            const SizedBox(height: 12),
+          ] else if (_searchQuery.isEmpty &&
               _quickCategory == null &&
               _quickAddProducts.isNotEmpty) ...[
             _buildQuickAddRow(),
@@ -4998,6 +5423,8 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
                           itemNumber: i + 1,
                           nameOverride: _filteredCartLines[i].nameOverride,
                           colorCode: _filteredCartLines[i].colorCode,
+                          stockShortBy:
+                              _stockShortfall(_filteredCartLines[i].product.id),
                         ),
                         ),
                       // Custom items
@@ -5078,7 +5505,22 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
                         ),
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 8),
+                    // A quote only: saved under Estimates, stock untouched.
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _isSaving
+                            ? null
+                            : () => _showBillPreview(isEstimate: true),
+                        icon: const Icon(Icons.request_quote_outlined),
+                        label: const Text('Estimate'),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.all(12),
+                          foregroundColor: const Color(0xFF7C4DFF),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
                     Expanded(
                       flex: 2,
                       child: FilledButton.icon(
@@ -5272,6 +5714,8 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
                                     itemNumber: i + 1,
                                     nameOverride: _filteredCartLines[i].nameOverride,
                                     colorCode: _filteredCartLines[i].colorCode,
+                                    stockShortBy:
+                                        _stockShortfall(_filteredCartLines[i].product.id),
                                   ),
                                 // Custom items
                                 for (int i = 0; i < _customItemOrder.length; i++)
@@ -5369,7 +5813,26 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 12),
+                            const SizedBox(width: 8),
+                            // A quote only: saved under Estimates, stock
+                            // untouched.
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _isSaving
+                                    ? null
+                                    : () {
+                                        Navigator.pop(context);
+                                        _showBillPreview(isEstimate: true);
+                                      },
+                                icon: const Icon(Icons.request_quote_outlined),
+                                label: const Text('Estimate'),
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.all(12),
+                                  foregroundColor: const Color(0xFF7C4DFF),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
                             Expanded(
                               flex: 2,
                               child: FilledButton.icon(
@@ -5636,28 +6099,16 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
       return;
     }
 
-    // Validate stock — skipped for per-foot lines, since their quantity is
-    // feet, not units, and doesn't compare against product.stock. Aggregated
-    // across every line of the same product (a customer's repeat visits can
-    // add up to more than any single line commits to), and every shortfall
-    // is collected at once (not just the first) so the fix dialog below can
-    // offer them all together instead of one at a time.
-    final Map<String, double> nonPerFootQtyByProduct = {};
-    for (final line in _cartLines) {
-      if (line.isPerFoot) continue;
-      nonPerFootQtyByProduct[line.product.id] =
-          (nonPerFootQtyByProduct[line.product.id] ?? 0) + line.quantity;
-    }
-    final insufficientProducts = <Product>[
-      for (final entry in nonPerFootQtyByProduct.entries)
-        if (roundQty(entry.value) > roundQty(_findProductById(entry.key)!.stock))
-          _findProductById(entry.key)!,
-    ];
-
-    if (insufficientProducts.isNotEmpty) {
-      final resolved = await _resolveInsufficientStock(insufficientProducts);
-      if (!resolved || !mounted) return;
-      setState(() {}); // refresh product grid with the corrected stock
+    // A real bill checks stock (with the inline fix for "forgot to update
+    // stock after a restock"). An estimate is only a quote, so it skips the
+    // check; short items are flagged on the estimate preview instead.
+    if (!isEstimate) {
+      final insufficientProducts = _insufficientProducts();
+      if (insufficientProducts.isNotEmpty) {
+        final resolved = await _resolveInsufficientStock(insufficientProducts);
+        if (!resolved || !mounted) return;
+        setState(() {}); // refresh product grid with the corrected stock
+      }
     }
 
     // Prepare data for bill preview, in cart order — each cart line becomes
@@ -5687,6 +6138,8 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
 
     // Navigate to bill preview
     Sale? savedSale;
+    String? convertFromEstimateId;
+    var convertToSale = false;
     final result = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
@@ -5718,9 +6171,26 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
           discountAmount: _appliedDiscount > 0 ? _discountAmount : null,
           isEstimate: isEstimate,
           onSaleSaved: (sale) => savedSale = sale,
+          onConvertToSale: isEstimate
+              ? (estimateId) {
+                  convertToSale = true;
+                  convertFromEstimateId = estimateId;
+                }
+              : null,
         ),
       ),
     );
+
+    // "Convert to Sale" on the estimate: the cart still holds its items, so
+    // go straight to the bill (stock is checked and taken off only when
+    // that sale is completed), and mark the estimate as sold then.
+    if (convertToSale && mounted) {
+      if (convertFromEstimateId != null) {
+        setState(() => _sourceEstimateId = convertFromEstimateId);
+      }
+      await _showBillPreview();
+      return;
+    }
 
     // If sale was completed successfully, clear the form
     if (result == true && mounted) {
@@ -6044,6 +6514,10 @@ class _ProductCard extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
+                          if ((product.rack ?? '').isNotEmpty) ...[
+                            const SizedBox(width: 4),
+                            RackTag(product.rack!, fontSize: 9),
+                          ],
                           const SizedBox(width: 6),
                           Text(
                             isOutOfStock
@@ -6286,7 +6760,12 @@ class _CartItem extends StatefulWidget {
   /// Shade of a tinted paint bucket, shown after its name.
   final String? colorCode;
 
+  /// Stock units the cart needs beyond what is in stock for this product
+  /// (0 = enough). Shown as a "needs restock" warning on the line.
+  final double stockShortBy;
+
   const _CartItem({
+    this.stockShortBy = 0,
     required this.product,
     required this.quantity,
     required this.price,
@@ -6347,8 +6826,6 @@ class _CartItemState extends State<_CartItem> {
     final unit = widget.isPerFoot
         ? widget.product.looseUnit
         : widget.product.qtyUnit;
-    final canAdd = widget.isPerFoot ||
-        roundQty(widget.quantity + 1) <= widget.product.stock;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
@@ -6396,6 +6873,11 @@ class _CartItemState extends State<_CartItem> {
               if (widget.isPerFoot)
                 _lineTag(widget.product.looseUnit == 'kg' ? 'LOOSE' : 'PER FT',
                     Colors.indigo),
+              if ((widget.product.rack ?? '').isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(left: 4),
+                  child: RackTag(widget.product.rack!),
+                ),
               if (widget.nameOverride != null)
                 _lineTag('RENAMED', const Color(0xFF7C4DFF)),
               ExcludeFocus(
@@ -6435,11 +6917,10 @@ class _CartItemState extends State<_CartItem> {
                   if (q != null && q > 0) widget.onQuantityChanged(q);
                 },
               ),
+              // Past-stock quantities are allowed (flagged below).
               _StepButton(
                 Icons.add,
-                canAdd
-                    ? () => widget.onQuantityChanged(widget.quantity + 1)
-                    : null,
+                () => widget.onQuantityChanged(widget.quantity + 1),
               ),
               const Text(' × ',
                   style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
@@ -6490,6 +6971,27 @@ class _CartItemState extends State<_CartItem> {
               padding: EdgeInsets.only(left: 26, top: 2),
               child: Text('PPR pipe — no discount',
                   style: TextStyle(fontSize: 10, color: Color(0xFFD97706))),
+            ),
+          if (widget.stockShortBy > 0)
+            Padding(
+              padding: const EdgeInsets.only(left: 26, top: 2),
+              child: Row(
+                children: [
+                  const Icon(Icons.warning_amber_rounded,
+                      size: 13, color: Color(0xFFD97706)),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      'Only ${formatQty(widget.product.stock)} in stock — '
+                      'needs restock (${formatQty(widget.stockShortBy)} short)',
+                      style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFFD97706)),
+                    ),
+                  ),
+                ],
+              ),
             ),
         ],
       ),
@@ -7222,3 +7724,11 @@ class _PartyPickerSheetState extends State<_PartyPickerSheet> {
   }
 }
 
+/// Counts of which product names share bills, for the "Goes with" strip.
+class _CompanionIndex {
+  int bills = 0;
+  final Map<String, int> nameBills = {};
+  final Map<String, Map<String, int>> nameCo = {};
+  final Map<String, int> groupBills = {};
+  final Map<String, Map<String, int>> groupCo = {};
+}

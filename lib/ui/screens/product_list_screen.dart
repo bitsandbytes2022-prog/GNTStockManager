@@ -6,6 +6,7 @@ import '../../models/product_model.dart';
 import '../../services/firebase_service.dart';
 import '../../utils/product_search.dart';
 import '../widgets/product_card.dart';
+import '../widgets/rack_dialog.dart';
 import '../theme/app_theme.dart';
 import '../theme/motion.dart';
 import '../widgets/collapsing_header.dart';
@@ -1621,6 +1622,8 @@ class _ProductListScreenState extends State<ProductListScreen> {
             delay: FadeSlideIn.stagger(index),
             child: ProductCard(
             product: product,
+            onSetRack: () => showRackDialog(context, product,
+                allProducts: _catalogProducts),
             onDelete: () => _deleteProduct(product),
             showPurchasePrice: showPurchasePrices,
             showSalesInfo: _currentSortOption == ProductSortOption.highSelling,

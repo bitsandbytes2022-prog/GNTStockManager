@@ -16,6 +16,7 @@ class SettingsService {
   static const String _thermalOffsetKey = 'thermal_print_offset_mm';
   static const String _thermalPageLengthKey = 'thermal_print_page_length_mm';
   static const String _showBankDetailsKey = 'show_bank_details_on_bill';
+  static const String _showUpiQrKey = 'show_upi_qr_on_bill';
 
   // Cache the SharedPreferences instance for better performance
   static SharedPreferences? _prefsInstance;
@@ -187,6 +188,27 @@ class SettingsService {
     } catch (e) {
       debugPrint('❌ Error getting bank details setting: $e');
       return true;
+    }
+  }
+
+  /// Whether bills and receipts print a UPI "scan to pay" QR. Shown by
+  /// default; the last choice made on a bill is remembered.
+  Future<bool> getShowUpiQr() async {
+    try {
+      final prefs = await _getPrefs();
+      return prefs?.getBool(_showUpiQrKey) ?? true;
+    } catch (e) {
+      debugPrint('❌ Error getting UPI QR setting: $e');
+      return true;
+    }
+  }
+
+  Future<void> setShowUpiQr(bool value) async {
+    try {
+      final prefs = await _getPrefs();
+      await prefs?.setBool(_showUpiQrKey, value);
+    } catch (e) {
+      debugPrint('❌ Error saving UPI QR setting: $e');
     }
   }
 

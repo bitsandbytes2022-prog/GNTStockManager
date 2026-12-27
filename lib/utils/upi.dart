@@ -13,7 +13,9 @@ String upiPayLink(double amount, {String? note}) {
     if (note != null && note.isNotEmpty) 'tn': note,
   };
   final query = params.entries
-      .map((e) => '${e.key}=${Uri.encodeComponent(e.value)}')
+      // Keep "@" as is: some UPI apps don't decode "%40" in the UPI ID.
+      .map((e) =>
+          '${e.key}=${Uri.encodeComponent(e.value).replaceAll('%40', '@')}')
       .join('&');
   return 'upi://pay?$query';
 }

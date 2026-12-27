@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../models/product_model.dart';
 import '../theme/app_theme.dart';
 import '../../utils/quantity.dart';
+import 'rack_dialog.dart';
 
 class ProductCard extends StatefulWidget {
   final Product product;
@@ -11,7 +12,11 @@ class ProductCard extends StatefulWidget {
   final bool showPurchasePrice;
   final bool showSalesInfo;
 
+  /// Long-press (or right-click) the card, or tap its rack, to set the rack.
+  final VoidCallback? onSetRack;
+
   const ProductCard({
+    this.onSetRack,
     super.key,
     required this.product,
     required this.onDelete,
@@ -94,6 +99,8 @@ class _ProductCardState extends State<ProductCard> {
           type: MaterialType.transparency,
           child: InkWell(
             onTap: widget.onTap,
+            onLongPress: widget.onSetRack,
+            onSecondaryTap: widget.onSetRack,
             borderRadius: _radius,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -138,14 +145,29 @@ class _ProductCardState extends State<ProductCard> {
                               overflow: TextOverflow.ellipsis,
                             ),
                             const SizedBox(height: 2),
-                            Text(
-                              product.size,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: AppColors.textMuted,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            // Size, with the rack beside it (same line, so
+                            // the card keeps its height).
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    product.size,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.textMuted,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                if ((product.rack ?? '').isNotEmpty) ...[
+                                  const SizedBox(width: 6),
+                                  GestureDetector(
+                                    onTap: widget.onSetRack,
+                                    child: RackTag(product.rack!),
+                                  ),
+                                ],
+                              ],
                             ),
                             if (product.subcategory != null &&
                                 product.subcategory!.isNotEmpty) ...[

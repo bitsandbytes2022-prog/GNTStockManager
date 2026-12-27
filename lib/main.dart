@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:inventory_manager/ui/screens/dashboard_screen.dart';
 import 'package:inventory_manager/ui/theme/app_theme.dart';
+import 'package:inventory_manager/ui/widgets/single_snack_messenger.dart';
 
 import 'firebase_options.dart';
 
@@ -54,6 +55,10 @@ class InventoryApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: buildAppTheme(),
       home: DashboardScreen(),
+      // One snackbar at a time; ones with a button still close by
+      // themselves.
+      builder: (context, child) =>
+          SingleSnackMessenger(child: child ?? const SizedBox.shrink()),
     );
   }
 }

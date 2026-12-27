@@ -75,6 +75,10 @@ Product mergeProductFields(Product original, Map<String, dynamic> fields) {
     createdAt: original.createdAt,
     category: fields.containsKey('category') ? fields['category'] as String : original.category,
     subcategory: original.subcategory,
+    // '' clears it (kept as '' so the clear is saved).
+    rack: fields.containsKey('rack')
+        ? (fields['rack'] as String).trim()
+        : original.rack,
     gst: fields.containsKey('gst') ? fields['gst'] as double? : original.gst,
     discountReceived: fields.containsKey('discountReceived')
         ? fields['discountReceived'] as double?
@@ -170,6 +174,7 @@ NewProductParse parseNewProduct(Map<String, String> raw, {DateTime? now}) {
 
   final category = text('category');
   final subcategory = text('subcategory');
+  final rack = text('rack');
   return NewProductParse.ok(Product(
     id: '',
     name: name,
@@ -181,6 +186,7 @@ NewProductParse parseNewProduct(Map<String, String> raw, {DateTime? now}) {
     createdAt: now ?? DateTime.now(),
     category: category.isEmpty ? 'Uncategorized' : category,
     subcategory: subcategory.isEmpty ? null : subcategory,
+    rack: rack.isEmpty ? null : rack,
     gst: percents['gst'],
     discountReceived: percents['discountReceived'],
     sellingDiscount: percents['sellingDiscount'],

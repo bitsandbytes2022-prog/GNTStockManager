@@ -55,6 +55,7 @@ class _AddProductWebScreenState extends State<AddProductWebScreen> {
       text: _fmtPercent(Product.defaultWholesaleMargin));
   final _wholesalePriceController = TextEditingController();
   final _stockController = TextEditingController();
+  final _rackController = TextEditingController();
   final _gstController = TextEditingController(text: '18'); // Default 18%
 
   File? _selectedImage;
@@ -191,6 +192,8 @@ class _AddProductWebScreenState extends State<AddProductWebScreen> {
       _cloneSource = asClone ? p : null;
       _nameController.text = p.name;
       _stockController.text = asClone ? '' : formatQty(p.stock);
+      // Variants usually sit together, so a clone keeps the rack too.
+      _rackController.text = p.rack ?? '';
       _selectedSize = p.size.isEmpty ? null : p.size;
       if (_selectedSize != null) {
         _selectedSizeUnit = unitOf(_selectedSize!) ?? sizeUnits.first;
@@ -731,6 +734,12 @@ class _AddProductWebScreenState extends State<AddProductWebScreen> {
         createdAt: isEditing ? widget.product!.createdAt : DateTime.now(),
         category: categoryToSave,
         subcategory: _selectedSubcategory,
+        // Editing: '' clears a rack that was set. New: blank means none.
+        rack: _rackController.text.trim().isNotEmpty
+            ? _rackController.text.trim()
+            : (isEditing && (widget.product!.rack ?? '').isNotEmpty
+                ? ''
+                : null),
         gst: gstValue,
         discountReceived: discountReceivedValue,
         sellingDiscount: sellingDiscountValue,
@@ -980,6 +989,20 @@ class _AddProductWebScreenState extends State<AddProductWebScreen> {
                     // Decimals allowed for items sold by weight (e.g. 12.5 KG).
                     keyboardType: qtyKeyboard(true),
                     inputFormatters: qtyInputFormatters(true),
+                  ),
+                ),
+                const SizedBox(width: 16),
+                // Rack / location — where it sits in the shop.
+                Expanded(
+                  flex: 1,
+                  child: TextFormField(
+                    controller: _rackController,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: const InputDecoration(
+                      labelText: 'Rack / Location (Optional)',
+                      hintText: 'e.g. A3, Rack 5',
+                      prefixIcon: Icon(Icons.place_outlined),
+                    ),
                   ),
                 ),
               ],
@@ -1505,6 +1528,7 @@ class _AddProductWebScreenState extends State<AddProductWebScreen> {
     _wholesaleMarginController.dispose();
     _wholesalePriceController.dispose();
     _stockController.dispose();
+    _rackController.dispose();
     _gstController.dispose();
     super.dispose();
   }

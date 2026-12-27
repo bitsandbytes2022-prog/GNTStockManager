@@ -229,6 +229,22 @@ class FirebaseService {
     debugPrint('✅ Product updated: ${product.id}');
   }
 
+  /// Sets (or with '' clears) where a product sits in the shop. Writes only
+  /// that field.
+  Future<void> setRack(String productId, String rack) async {
+    final value = rack.trim();
+    if (_cachedProducts != null) {
+      final index = _cachedProducts!.indexWhere((p) => p.id == productId);
+      if (index != -1) {
+        _cachedProducts![index] = _cachedProducts![index].copyWith(rack: value);
+      }
+    }
+    await _firestore
+        .collection(_productsCollection)
+        .doc(productId)
+        .update({'rack': value});
+  }
+
   // ==========================================
   // BATCH OPERATIONS - Reduce write calls
   // ==========================================

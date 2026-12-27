@@ -59,6 +59,7 @@ class _AddProductScreenState extends State<AddProductScreen> {
       text: _fmtPercent(Product.defaultWholesaleMargin));
   final _wholesalePriceController = TextEditingController();
   final _stockController = TextEditingController();
+  final _rackController = TextEditingController();
   final _gstController = TextEditingController(text: '18'); // Default 18%
 
   File? _selectedImage;
@@ -198,6 +199,8 @@ class _AddProductScreenState extends State<AddProductScreen> {
       _cloneSource = asClone ? p : null;
       _nameController.text = p.name;
       _stockController.text = asClone ? '' : formatQty(p.stock);
+      // Variants usually sit together, so a clone keeps the rack too.
+      _rackController.text = p.rack ?? '';
       _selectedImage = null;
       _existingImageBase64 = p.imageBase64;
       _selectedCategory = p.category;
@@ -824,6 +827,12 @@ class _AddProductScreenState extends State<AddProductScreen> {
         createdAt: isEditing ? widget.product!.createdAt : DateTime.now(),
         category: _selectedCategory!,
         subcategory: _selectedSubcategory,
+        // Editing: '' clears a rack that was set. New: blank means none.
+        rack: _rackController.text.trim().isNotEmpty
+            ? _rackController.text.trim()
+            : (isEditing && (widget.product!.rack ?? '').isNotEmpty
+                ? ''
+                : null),
         gst: gstValue,
         discountReceived: discountReceivedValue,
         sellingDiscount: sellingDiscountValue,
@@ -1523,6 +1532,17 @@ class _AddProductScreenState extends State<AddProductScreen> {
                     keyboardType: qtyKeyboard(true),
               inputFormatters: qtyInputFormatters(true),
             ),
+            // Rack / location — where it sits in the shop.
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: _rackController,
+              textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(
+                labelText: 'Rack / Location (Optional)',
+                hintText: 'e.g. A3, Rack 5',
+                prefixIcon: Icon(Icons.place_outlined),
+              ),
+            ),
             const SizedBox(height: 32),
 
             // Save Button
@@ -1584,6 +1604,7 @@ class _AddProductScreenState extends State<AddProductScreen> {
     _wholesaleMarginController.dispose();
     _wholesalePriceController.dispose();
     _stockController.dispose();
+    _rackController.dispose();
     _gstController.dispose();
     super.dispose();
   }

@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../models/product_model.dart';
 import '../../models/estimate_model.dart';
@@ -18,6 +19,9 @@ import '../../services/settings_service.dart';
 import '../../utils/amount_in_words.dart';
 import '../../utils/gst_rounding.dart';
 import '../../utils/pdf_fonts.dart';
+import '../../utils/quantity.dart';
+import '../../utils/upi.dart';
+import '../../utils/upi_pdf.dart';
 import '../../utils/bank_details.dart';
 import '../../utils/thermal_print.dart';
 import '../theme/app_theme.dart';
@@ -149,6 +153,11 @@ class BillPreviewScreen extends StatefulWidget {
   /// screen closes — lets Record Sale offer to send it on WhatsApp.
   final ValueChanged<Sale>? onSaleSaved;
 
+  /// Shows "Convert to Sale" on an estimate. Called (after this screen
+  /// closes) with the estimate's id once it is saved; the caller then opens
+  /// the sale, which is when stock comes off.
+  final ValueChanged<String?>? onConvertToSale;
+
   const BillPreviewScreen({
     super.key,
     required this.lineItems,
@@ -167,6 +176,7 @@ class BillPreviewScreen extends StatefulWidget {
     this.readOnly = false,
     this.existingInvoiceNumber,
     this.isEstimate = false,
+    this.onConvertToSale,
     this.discountAmount,
     this.savedEstimateId,
     this.onSaleSaved,
@@ -202,6 +212,7 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
 
   /// Print the shop's bank details on the bill; remembered between bills.
   bool _showBankDetails = true;
+  bool _showUpiQr = true;
 
   final TextEditingController _gstRateController =
       TextEditingController(text: '18');
@@ -304,10 +315,12 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
       }
 
       final showBankDetails = await SettingsService().getShowBankDetails();
+      final showUpiQr = await SettingsService().getShowUpiQr();
 
       setState(() {
         _invoiceNumber = previewNumber;
         _showBankDetails = showBankDetails;
+        _showUpiQr = showUpiQr;
         _isLoading = false;
       });
     } catch (e) {
@@ -353,6 +366,16 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
 
   /// Saves this estimate (once) so it can be found, reprinted or turned
   /// into a sale later. Returns false if saving failed.
+  /// Keeps the estimate (so it is marked sold once the sale is made), then
+  /// hands over to the caller to open it as a sale.
+  Future<void> _convertToSale() async {
+    if (!widget.readOnly && !await _saveEstimate(quiet: true)) return;
+    if (!mounted) return;
+    final id = _estimateId;
+    Navigator.pop(context);
+    widget.onConvertToSale?.call(id);
+  }
+
   Future<bool> _saveEstimate({bool quiet = false}) async {
     if (_estimateId != null) return true;
     setState(() => _isSaving = true);
@@ -901,6 +924,9 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
             ),
 
             if (_showBankDetails) bankDetailsPdfSection(_sectionBorder()),
+            if (_upiQrAmount > 0)
+              upiQrPdfSection(_upiQrAmount, _sectionBorder(),
+                  note: _upiNote),
 
             // Declaration + signature
             pw.Container(
@@ -1204,6 +1230,13 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
           ...bankDetailsThermalLines(),
         ],
 
+        if (_upiQrAmount > 0) ...[
+          pw.SizedBox(height: 4),
+          dashedDivider(),
+          pw.SizedBox(height: 4),
+          ...upiQrThermalLines(_upiQrAmount, note: _upiNote),
+        ],
+
         pw.SizedBox(height: 6),
         pw.Center(
           child: pw.Text(
@@ -1304,13 +1337,92 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(16),
-              child: RepaintBoundary(
-                key: _billKey,
-                child: _buildBillContent(subtotal, profit),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (widget.isEstimate) _buildRestockWarning(),
+                  RepaintBoundary(
+                    key: _billKey,
+                    child: _buildBillContent(subtotal, profit),
+                  ),
+                ],
               ),
             ),
           ),
           _buildBottomActions(),
+        ],
+      ),
+    );
+  }
+
+  /// Products on this estimate that need more than is in stock, as
+  /// (product, units needed). Only for the shop's eyes — it is shown above
+  /// the estimate on screen and never printed or shared.
+  List<(Product, double)> get _restockNeeded {
+    final needed = <String, double>{};
+    final products = <String, Product>{};
+    for (final line in widget.lineItems) {
+      final id = line.product.id;
+      if (id.startsWith('custom_')) continue;
+      needed[id] = (needed[id] ?? 0) + line.stockUnits;
+      products[id] = line.product;
+    }
+    return [
+      for (final entry in needed.entries)
+        if (roundQty(entry.value) > roundQty(products[entry.key]!.stock))
+          (products[entry.key]!, entry.value),
+    ];
+  }
+
+  Widget _buildRestockWarning() {
+    final short = _restockNeeded;
+    if (short.isEmpty) return const SizedBox.shrink();
+    const amber = Color(0xFFB45309);
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 600),
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF7E6),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFF5C26B)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.inventory_outlined, size: 18, color: amber),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  short.length == 1
+                      ? '1 item needs to be restocked'
+                      : '${short.length} items need to be restocked',
+                  style: const TextStyle(
+                      fontWeight: FontWeight.bold, color: amber),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          for (final (product, need) in short)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Text(
+                '• ${product.name}'
+                '${product.size.trim().isEmpty ? '' : ' ${product.size}'}'
+                ' — needs ${formatQty(need)}, in stock '
+                '${formatQty(product.stock < 0 ? 0 : product.stock)}'
+                ' (order ${formatQty(roundQty(need - (product.stock < 0 ? 0 : product.stock)))})',
+                style: const TextStyle(fontSize: 12.5, color: amber),
+              ),
+            ),
+          const SizedBox(height: 6),
+          const Text(
+            'Only shown to you — not printed on the estimate.',
+            style: TextStyle(fontSize: 11, color: Colors.black54),
+          ),
         ],
       ),
     );
@@ -1373,6 +1485,7 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
 
           _buildBankDetailsControl(),
           if (_showBankDetails) _buildBankDetails(),
+          if (_upiQrAmount > 0) _buildUpiQrPreview(),
 
           // Footer
           _buildFooter(),
@@ -1697,6 +1810,55 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
     );
   }
 
+  /// Amount the printed UPI QR asks for: what is still due on a credit
+  /// sale, otherwise the bill total. 0 = no QR (turned off, or nothing due).
+  double get _upiQrAmount {
+    if (!_showUpiQr) return 0;
+    final total = _calculateSubtotal();
+    final amount = !widget.isEstimate && widget.paymentMethod == 'Credit'
+        ? total - widget.initialPayment
+        : total;
+    return amount > 0 ? double.parse(amount.toStringAsFixed(2)) : 0;
+  }
+
+  String? get _upiNote {
+    if (_invoiceNumber == null) return null;
+    return '${widget.isEstimate ? 'Estimate' : 'Bill'} $_docNumber';
+  }
+
+  Widget _buildUpiQrPreview() {
+    final amount = _upiQrAmount;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: Row(
+        children: [
+          QrImageView(
+            data: upiPayLink(amount, note: _upiNote),
+            size: 96,
+            padding: EdgeInsets.zero,
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Scan to pay with any UPI app',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 4),
+                Text('Amount: ₹${amount.toStringAsFixed(2)}',
+                    style: const TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 2),
+                const Text('UPI ID: $kShopUpiId',
+                    style: TextStyle(fontSize: 12, color: Colors.black54)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildBankDetailsControl() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
@@ -1717,9 +1879,26 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
                 SettingsService().setShowBankDetails(value);
               },
             ),
-            const Text(
-              'Show bank account details',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            const Flexible(
+              child: Text(
+                'Show bank account details',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Checkbox(
+              value: _showUpiQr,
+              onChanged: (v) {
+                final value = v ?? true;
+                setState(() => _showUpiQr = value);
+                SettingsService().setShowUpiQr(value);
+              },
+            ),
+            const Flexible(
+              child: Text(
+                'Print UPI QR',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
             ),
           ],
         ),
@@ -1976,6 +2155,22 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
               ),
             ),
           ),
+          if (widget.isEstimate && widget.onConvertToSale != null) ...[
+            const SizedBox(width: 12),
+            Expanded(
+              flex: 2,
+              child: ElevatedButton.icon(
+                onPressed: _isSaving ? null : _convertToSale,
+                icon: const Icon(Icons.point_of_sale),
+                label: const Text('Convert to Sale'),
+                style: ElevatedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  backgroundColor: AppColors.green,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ),
+          ],
           if (widget.isEstimate) ...[
             const SizedBox(width: 12),
             Expanded(

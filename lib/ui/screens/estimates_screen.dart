@@ -93,6 +93,7 @@ class _EstimatesScreenState extends State<EstimatesScreen> {
           readOnly: true,
           existingInvoiceNumber: e.number,
           savedEstimateId: e.id,
+          onConvertToSale: (_) => _convert(e),
         ),
       ),
     );

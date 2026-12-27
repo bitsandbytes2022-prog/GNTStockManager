@@ -284,6 +284,9 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
             }
             fields[key] = raw;
             break;
+          case 'rack':
+            fields[key] = raw; // blank clears it
+            break;
           case 'purchasePrice':
           case 'salePrice':
           case 'wholesalePrice':
@@ -365,6 +368,8 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
         return p.size;
       case 'category':
         return p.category;
+      case 'rack':
+        return (p.rack ?? '').isEmpty ? '—' : p.rack!;
       case 'purchasePrice':
         return '₹${p.purchasePrice.toStringAsFixed(2)}';
       case 'salePrice':
@@ -505,6 +510,7 @@ class _ExcelImportScreenState extends State<ExcelImportScreen> {
     'name',
     'size',
     'category',
+    'rack',
     'purchasePrice',
     'salePrice',
     'wholesalePrice',

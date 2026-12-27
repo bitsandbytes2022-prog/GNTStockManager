@@ -16,6 +16,10 @@ class Product {
   final dynamic createdAt; // Can be DateTime or Timestamp
   final String category;
   final String? subcategory; // Optional subcategory within the category
+
+  /// Where it sits in the shop, e.g. "A3" or "Rack 5" — to find it fast.
+  /// Null when not set.
+  final String? rack;
   final double? gst; // GST percentage
   final double? discountReceived; // Discount received from supplier (%)
   final double? sellingDiscount; // Discount offered to customers (%)
@@ -37,6 +41,7 @@ class Product {
     required this.createdAt,
     this.category = 'Uncategorized',
     this.subcategory,
+    this.rack,
     this.gst,
     this.discountReceived,
     this.sellingDiscount,
@@ -63,6 +68,9 @@ class Product {
           : createdAt, // Already a Timestamp
       'category': category,
       'subcategory': subcategory,
+      // Only written when known, so code that rebuilds a Product without
+      // a rack (bulk edits, imports) never wipes one that was set.
+      if (rack != null) 'rack': rack,
       'gst': gst,
       'discountReceived': discountReceived,
       'sellingDiscount': sellingDiscount,
@@ -100,6 +108,9 @@ class Product {
       subcategory: (map['subcategory'] as String?)?.isNotEmpty == true
           ? map['subcategory'] as String
           : null,
+      rack: (map['rack'] as String?)?.trim().isNotEmpty == true
+          ? (map['rack'] as String).trim()
+          : null,
       gst: map['gst'] != null ? (map['gst'] as num).toDouble() : null,
       discountReceived: map['discountReceived'] != null
           ? (map['discountReceived'] as num).toDouble()
@@ -134,6 +145,7 @@ class Product {
     dynamic createdAt,
     String? category,
     String? subcategory,
+    String? rack,
     double? gst,
     double? discountReceived,
     double? sellingDiscount,
@@ -155,6 +167,7 @@ class Product {
       createdAt: createdAt ?? this.createdAt,
       category: category ?? this.category,
       subcategory: subcategory ?? this.subcategory,
+      rack: rack ?? this.rack,
       gst: gst ?? this.gst,
       discountReceived: discountReceived ?? this.discountReceived,
       sellingDiscount: sellingDiscount ?? this.sellingDiscount,
@@ -166,6 +179,13 @@ class Product {
       salesFrequency: salesFrequency ?? this.salesFrequency,
     );
   }
+
+  /// Rack written the same way however it was typed: "rack a-3" → "A3".
+  static String rackKey(String rack) => rack
+      .toLowerCase()
+      .replaceFirst(RegExp(r'^\s*(rack|r)\b[\s.:#-]*'), '')
+      .replaceAll(RegExp(r'[\s\-_.#]'), '')
+      .toUpperCase();
 
   // Get DateTime from createdAt (handles both Timestamp and DateTime)
   DateTime get createdAtDateTime {
