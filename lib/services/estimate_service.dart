@@ -58,6 +58,11 @@ class EstimateService {
       .snapshots()
       .map((s) => [for (final d in s.docs) Estimate.fromFirestore(d)]);
 
+  /// Saves changes to an existing estimate, keeping its id, number and
+  /// date (and whether it was already sold).
+  Future<void> update(Estimate estimate) =>
+      _estimates.doc(estimate.id).set(estimate.toFirestore());
+
   Future<void> markConverted(String id) =>
       _estimates.doc(id).update({'convertedAt': Timestamp.now()});
 

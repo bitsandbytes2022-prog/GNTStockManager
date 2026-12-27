@@ -125,6 +125,16 @@ class _EstimatesScreenState extends State<EstimatesScreen> {
     );
   }
 
+  /// Opens the estimate in the cart to change items, prices, buyer or
+  /// notes; saving updates the same estimate (same E-number).
+  Future<void> _edit(Estimate e) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+          builder: (_) => RecordSaleScreen(fromEstimate: e, editEstimate: true)),
+    );
+  }
+
   Future<void> _delete(Estimate e) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -211,6 +221,7 @@ class _EstimatesScreenState extends State<EstimatesScreen> {
                   money: _money,
                   onOpen: () => _open(e),
                   onConvert: () => _convert(e),
+                  onEdit: () => _edit(e),
                   onDelete: () => _delete(e),
                 ),
               if (shown.isEmpty)
@@ -231,6 +242,7 @@ class _EstimateCard extends StatelessWidget {
   final NumberFormat money;
   final VoidCallback onOpen;
   final VoidCallback onConvert;
+  final VoidCallback onEdit;
   final VoidCallback onDelete;
 
   const _EstimateCard({
@@ -238,6 +250,7 @@ class _EstimateCard extends StatelessWidget {
     required this.money,
     required this.onOpen,
     required this.onConvert,
+    required this.onEdit,
     required this.onDelete,
   });
 
@@ -275,8 +288,13 @@ class _EstimateCard extends StatelessWidget {
                       style: const TextStyle(
                           fontWeight: FontWeight.w700, fontSize: 15)),
                   PopupMenuButton<String>(
-                    onSelected: (v) => v == 'delete' ? onDelete() : onConvert(),
+                    onSelected: (v) => switch (v) {
+                      'delete' => onDelete(),
+                      'edit' => onEdit(),
+                      _ => onConvert(),
+                    },
                     itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'edit', child: Text('Edit')),
                       PopupMenuItem(value: 'convert', child: Text('Convert to sale')),
                       PopupMenuItem(value: 'delete', child: Text('Delete')),
                     ],
@@ -303,6 +321,11 @@ class _EstimateCard extends StatelessWidget {
                     onPressed: onOpen,
                     icon: const Icon(Icons.print_outlined, size: 18),
                     label: const Text('View / print'),
+                  ),
+                  TextButton.icon(
+                    onPressed: onEdit,
+                    icon: const Icon(Icons.edit_outlined, size: 18),
+                    label: const Text('Edit'),
                   ),
                   if (!e.isConverted)
                     TextButton.icon(

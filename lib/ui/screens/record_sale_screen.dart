@@ -169,7 +169,12 @@ class RecordSaleScreen extends StatefulWidget {
   /// ("Convert to sale"); it's marked converted once the sale completes.
   final Estimate? fromEstimate;
 
-  const RecordSaleScreen({super.key, this.party, this.fromEstimate});
+  /// Editing [fromEstimate] rather than selling it: the Estimate button
+  /// saves the changes back to the same estimate (same E-number).
+  final bool editEstimate;
+
+  const RecordSaleScreen(
+      {super.key, this.party, this.fromEstimate, this.editEstimate = false});
 
   @override
   State<RecordSaleScreen> createState() => _RecordSaleScreenState();
@@ -1771,6 +1776,14 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
     initSaleKeyboard();
   }
 
+  /// The estimate being edited, when opened with "Edit" from Estimates.
+  Estimate? get _editingEstimate =>
+      widget.editEstimate ? widget.fromEstimate : null;
+
+  String get _screenTitle => _editingEstimate != null
+      ? 'Edit Estimate ${_editingEstimate!.label}'
+      : 'Record Sale';
+
   /// The saved estimate this sale was started from, to mark converted
   /// once the sale goes through.
   String? _sourceEstimateId;
@@ -1799,6 +1812,13 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
         tintPrice: item.tintPrice,
         tintUnits: item.tintUnits,
       );
+      // A line renamed on the estimate keeps its quoted name.
+      final quoted = item.productName.trim();
+      if (_cartItemOrder.isNotEmpty &&
+          quoted.isNotEmpty &&
+          quoted != SaleItem.nameWithColorCode(product.name, item.colorCode)) {
+        _lineNameOverride[_cartItemOrder.last] = quoted;
+      }
     }
     _buyerNameController.text = estimate.buyerName ?? '';
     _buyerPhoneController.text = estimate.buyerPhone ?? '';
@@ -1824,7 +1844,7 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
     }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text('Loaded estimate ${estimate.label}'
+      content: Text('${widget.editEstimate ? 'Editing' : 'Loaded'} estimate ${estimate.label}'
           '${missing > 0 ? ' — $missing item${missing == 1 ? '' : 's'} no longer in your products, left out' : ''}'),
     ));
   }
@@ -4462,7 +4482,7 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
       backgroundColor: AppColors.page,
       appBar: AppBar(
         elevation: 0,
-        title: const Text('Record Sale'),
+        title: Text(_screenTitle),
         backgroundColor: Colors.white,
         actions: [
           ..._holdActions(),
@@ -4520,7 +4540,7 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
       backgroundColor: AppColors.page,
       appBar: AppBar(
         elevation: 0,
-        title: const Text('Record Sale'),
+        title: Text(_screenTitle),
         backgroundColor: Colors.white,
         actions: [
           ..._holdActions(),
@@ -4576,7 +4596,7 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
       backgroundColor: Colors.white,
       appBar: AppBar(
         elevation: 0,
-        title: const Text('Record Sale'),
+        title: Text(_screenTitle),
         backgroundColor: Colors.white,
         actions: [
           ..._holdActions(),
@@ -5513,7 +5533,9 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
                             ? null
                             : () => _showBillPreview(isEstimate: true),
                         icon: const Icon(Icons.request_quote_outlined),
-                        label: const Text('Estimate'),
+                        label: Text(_editingEstimate != null
+                            ? 'Update ${_editingEstimate!.label}'
+                            : 'Estimate'),
                         style: OutlinedButton.styleFrom(
                           padding: const EdgeInsets.all(12),
                           foregroundColor: const Color(0xFF7C4DFF),
@@ -5825,7 +5847,9 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
                                         _showBillPreview(isEstimate: true);
                                       },
                                 icon: const Icon(Icons.request_quote_outlined),
-                                label: const Text('Estimate'),
+                                label: Text(_editingEstimate != null
+                            ? 'Update ${_editingEstimate!.label}'
+                            : 'Estimate'),
                                 style: OutlinedButton.styleFrom(
                                   padding: const EdgeInsets.all(12),
                                   foregroundColor: const Color(0xFF7C4DFF),
@@ -6140,6 +6164,7 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
     Sale? savedSale;
     String? convertFromEstimateId;
     var convertToSale = false;
+    var estimateUpdated = false;
     final result = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
@@ -6171,6 +6196,10 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
           discountAmount: _appliedDiscount > 0 ? _discountAmount : null,
           isEstimate: isEstimate,
           onSaleSaved: (sale) => savedSale = sale,
+          editingEstimate: isEstimate ? _editingEstimate : null,
+          onEstimateSaved: isEstimate && _editingEstimate != null
+              ? (_) => estimateUpdated = true
+              : null,
           onConvertToSale: isEstimate
               ? (estimateId) {
                   convertToSale = true;
@@ -6180,6 +6209,14 @@ class _RecordSaleScreenState extends State<RecordSaleScreen>
         ),
       ),
     );
+
+    // Edited estimate saved: done here — clear the cart and go back to
+    // the Estimates list.
+    if (estimateUpdated && !convertToSale && mounted) {
+      setState(_resetCartState);
+      Navigator.pop(context);
+      return;
+    }
 
     // "Convert to Sale" on the estimate: the cart still holds its items, so
     // go straight to the bill (stock is checked and taken off only when

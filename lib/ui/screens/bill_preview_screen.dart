@@ -158,6 +158,13 @@ class BillPreviewScreen extends StatefulWidget {
   /// the sale, which is when stock comes off.
   final ValueChanged<String?>? onConvertToSale;
 
+  /// The saved estimate being edited: saving updates it (same id, number
+  /// and date) instead of making a new one.
+  final Estimate? editingEstimate;
+
+  /// Called after the estimate is saved or updated.
+  final ValueChanged<Estimate>? onEstimateSaved;
+
   const BillPreviewScreen({
     super.key,
     required this.lineItems,
@@ -177,6 +184,8 @@ class BillPreviewScreen extends StatefulWidget {
     this.existingInvoiceNumber,
     this.isEstimate = false,
     this.onConvertToSale,
+    this.editingEstimate,
+    this.onEstimateSaved,
     this.discountAmount,
     this.savedEstimateId,
     this.onSaleSaved,
@@ -302,6 +311,7 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
       // number on the bill.
       // An estimate shows its own E- number, not the next invoice number.
       final previewNumber = widget.existingInvoiceNumber ??
+          widget.editingEstimate?.number ??
           (widget.isEstimate
               ? await EstimateService().peekNextNumber()
               : (await _invoiceService.getCurrentInvoiceNumber()) + 1);
@@ -380,7 +390,8 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
     if (_estimateId != null) return true;
     setState(() => _isSaving = true);
     try {
-      final saved = await EstimateService().save(Estimate(
+      final editing = widget.editingEstimate;
+      final draft = Estimate(
         id: '',
         number: 0,
         createdAt: DateTime.now(),
@@ -393,16 +404,40 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
         buyerPhone: widget.buyerPhone,
         buyerAddress: widget.buyerAddress,
         notes: widget.notes,
-      ));
+      );
+      final Estimate saved;
+      if (editing != null) {
+        saved = Estimate(
+          id: editing.id,
+          number: editing.number,
+          createdAt: editing.createdAt,
+          items: draft.items,
+          totalAmount: draft.totalAmount,
+          discountAmount: draft.discountAmount,
+          isWholesale: draft.isWholesale,
+          partyId: draft.partyId,
+          buyerName: draft.buyerName,
+          buyerPhone: draft.buyerPhone,
+          buyerAddress: draft.buyerAddress,
+          notes: draft.notes,
+          convertedAt: editing.convertedAt,
+        );
+        await EstimateService().update(saved);
+      } else {
+        saved = await EstimateService().save(draft);
+      }
+      widget.onEstimateSaved?.call(saved);
       if (!mounted) return true;
       setState(() {
         _estimateId = saved.id;
         _invoiceNumber = saved.number;
       });
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(quiet
-            ? 'Estimate ${saved.label} saved — find it under More → Estimates'
-            : 'Estimate ${saved.label} saved'),
+        content: Text(editing != null
+            ? 'Estimate ${saved.label} updated'
+            : quiet
+                ? 'Estimate ${saved.label} saved — find it under More → Estimates'
+                : 'Estimate ${saved.label} saved'),
         backgroundColor: Colors.green,
       ));
       return true;
@@ -2185,7 +2220,9 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
                     ? 'Saved as $_docNumber'
                     : _isSaving
                         ? 'Saving...'
-                        : 'Save Estimate'),
+                        : widget.editingEstimate != null
+                            ? 'Update $_docNumber'
+                            : 'Save Estimate'),
                 style: ElevatedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(vertical: 16),
                   backgroundColor: AppColors.blue,
