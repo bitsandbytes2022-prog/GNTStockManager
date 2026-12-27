@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -10,6 +11,8 @@ import 'package:printing/printing.dart';
 
 import '../../models/sale_model.dart';
 import '../../models/estimate_model.dart';
+import '../../services/payment_reminder_service.dart';
+import 'payment_reminders_screen.dart';
 import '../../services/estimate_service.dart';
 import '../../services/sales_service.dart';
 import '../../services/settings_service.dart';
@@ -74,6 +77,10 @@ class _SalesListScreenState extends State<SalesListScreen> {
   Set<PaymentMethod> _methodFilter = {};
   _SaleKind? _kindFilter;
   String? _referrerFilter;
+
+  /// Sales on the payment reminder list (sale id → reminder), live.
+  Map<String, PaymentReminder> _reminders = {};
+  StreamSubscription<Map<String, PaymentReminder>>? _reminderSub;
 
   /// Every sale last loaded, before any filter — for the day summary and
   /// the filter sheet's plumber/painter list.
@@ -2289,6 +2296,26 @@ class _SalesListScreenState extends State<SalesListScreen> {
                     ),
                     onPressed: _showDaySummary,
                   ),
+                  ActionChip(
+                    label: Text(_reminders.isEmpty
+                        ? 'Reminders'
+                        : 'Reminders (${_reminders.length})'),
+                    avatar: Icon(Icons.notifications_active_outlined,
+                        size: 18,
+                        color: _reminders.isEmpty
+                            ? AppColors.textMuted
+                            : AppColors.stockOut),
+                    backgroundColor: Colors.white,
+                    side: BorderSide.none,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    labelStyle: const TextStyle(
+                      color: AppColors.text,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    onPressed: _openReminders,
+                  ),
                   ],
                 ),
               ],
@@ -2645,6 +2672,8 @@ class _SalesListScreenState extends State<SalesListScreen> {
                     onConvertToEstimate: () => _convertSaleToEstimate(sale),
                     onRecordPayment: () => _recordPayment(sale),
                     onShare: () => _showShareOptions(sale),
+                    onReminder: () => _toggleReminder(sale),
+                    onReminderList: _reminders.containsKey(sale.id),
                     matchedItems: _matchOf(sale)?.items ?? const [],
                   ),
                   );
@@ -2660,7 +2689,57 @@ class _SalesListScreenState extends State<SalesListScreen> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    _reminderSub = PaymentReminderService().watch().listen((r) {
+      if (mounted) setState(() => _reminders = r);
+    });
+  }
+
+  /// Adds [sale] to the payment reminder list, or takes it off.
+  Future<void> _toggleReminder(Sale sale) async {
+    final service = PaymentReminderService();
+    final onList = _reminders.containsKey(sale.id);
+    try {
+      if (onList) {
+        await service.remove(sale.id);
+      } else {
+        await service.add(sale.id);
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(onList
+            ? 'Bill #${sale.invoiceNumber} taken off the reminder list'
+            : 'Bill #${sale.invoiceNumber} added to the reminder list'),
+        action: onList
+            ? null
+            : SnackBarAction(label: 'Open list', onPressed: _openReminders),
+        behavior: SnackBarBehavior.floating,
+      ));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Could not update the reminder list: $e'),
+        backgroundColor: Colors.red,
+      ));
+    }
+  }
+
+  void _openReminders() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PaymentRemindersScreen(
+          onRecordPayment: _recordPayment,
+          onOpenSale: _showSaleDetails,
+        ),
+      ),
+    );
+  }
+
+  @override
   void dispose() {
+    _reminderSub?.cancel();
     _scrollController.dispose();
     _searchController.dispose();
     super.dispose();
@@ -2924,6 +3003,10 @@ class _SaleCard extends StatefulWidget {
   final VoidCallback onRecordPayment;
   final VoidCallback onShare;
 
+  /// Adds to / takes off the payment reminder list.
+  final VoidCallback? onReminder;
+  final bool onReminderList;
+
   /// Items matching the list's search, shown on the card so it's clear why
   /// this sale came up.
   final List<SaleItem> matchedItems;
@@ -2942,6 +3025,8 @@ class _SaleCard extends StatefulWidget {
     required this.onConvertToEstimate,
     required this.onRecordPayment,
     required this.onShare,
+    this.onReminder,
+    this.onReminderList = false,
     this.matchedItems = const [],
     this.selectionMode = false,
     this.selected = false,
@@ -3170,6 +3255,27 @@ class _SaleCardState extends State<_SaleCard> {
                                   ],
                                 ),
                               ),
+                            if (widget.onReminder != null)
+                              PopupMenuItem(
+                                value: 'reminder',
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                        widget.onReminderList
+                                            ? Icons.notifications_off_outlined
+                                            : Icons
+                                                .notifications_active_outlined,
+                                        size: 18,
+                                        color: AppColors.stockOut),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                        widget.onReminderList
+                                            ? 'Remove from reminder list'
+                                            : 'Add to reminder list',
+                                        style: const TextStyle(fontSize: 13)),
+                                  ],
+                                ),
+                              ),
                             const PopupMenuItem(
                               value: 'edit',
                               child: Row(
@@ -3238,6 +3344,8 @@ class _SaleCardState extends State<_SaleCard> {
                               widget.onEdit();
                             } else if (value == 'recordPayment') {
                               widget.onRecordPayment();
+                            } else if (value == 'reminder') {
+                              widget.onReminder?.call();
                             }
                           },
                         ),
@@ -3307,6 +3415,9 @@ class _SaleCardState extends State<_SaleCard> {
                       if (sale.isCredit && !sale.isFullyPaid)
                         _tag(null, 'Due ₹${sale.amountDue.toStringAsFixed(0)}',
                             AppColors.stockOut),
+                      if (widget.onReminderList)
+                        _tag(Icons.notifications_active_outlined, 'REMIND',
+                            const Color(0xFFD97706)),
                     ],
                   ),
                 ],
