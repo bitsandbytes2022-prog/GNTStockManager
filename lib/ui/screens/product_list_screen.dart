@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/product_model.dart';
 import '../../services/firebase_service.dart';
 import '../../utils/product_search.dart';
+import '../widgets/credit_note_alert.dart';
 import '../widgets/product_card.dart';
 import '../widgets/rack_dialog.dart';
 import '../theme/app_theme.dart';
@@ -891,6 +892,9 @@ class _ProductListScreenState extends State<ProductListScreen> {
               ],
             ),
           ),
+
+          // Overdue / due-soon company credit notes.
+          const CreditNoteAlert(),
 
           // Quick category bar (Mobile) — rail sits beside the grid instead
           // on wider layouts, see below.

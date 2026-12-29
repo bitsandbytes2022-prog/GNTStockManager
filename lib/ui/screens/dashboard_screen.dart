@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:inventory_manager/ui/screens/analytics_dashboard_screen.dart';
 import 'package:inventory_manager/ui/screens/buy_list_screen.dart';
+import 'package:inventory_manager/ui/screens/credit_notes_screen.dart';
 import 'package:inventory_manager/ui/screens/estimates_screen.dart';
 import 'package:inventory_manager/ui/screens/store_stock_screen.dart';
 import 'package:inventory_manager/ui/screens/category_settings_screen.dart';
@@ -69,6 +70,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
       selectedIcon: Icons.request_quote_rounded,
       label: 'Estimates',
       page: const EstimatesScreen(),
+    ),
+    _NavItem(
+      icon: Icons.local_offer_outlined,
+      selectedIcon: Icons.local_offer_rounded,
+      label: 'Credit Notes',
+      page: const CreditNotesScreen(),
     ),
     _NavItem(
       icon: Icons.playlist_add_outlined,
