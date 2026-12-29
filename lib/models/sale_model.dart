@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../utils/quantity.dart';
 import 'product_model.dart';
+import 'sale_history.dart';
 
 enum PaymentMethod {
   cash,
@@ -317,6 +318,11 @@ class Sale {
   /// revenue/profit counters. Null when none was paid.
   final double? referrerIncentive;
 
+  /// Changes made after the bill was saved, oldest first (see
+  /// [SaleHistoryEntry]). Read-only here: [toFirestore] never writes it, so
+  /// saving a sale can't wipe it; entries are appended by SalesService.
+  final List<SaleHistoryEntry> history;
+
   Sale({
     required this.id,
     required this.invoiceNumber,
@@ -337,6 +343,7 @@ class Sale {
     this.referrerId,
     this.referrerName,
     this.referrerIncentive,
+    this.history = const [],
   })  : createdAt = createdAt ?? DateTime.now(),
         amountPaid =
             amountPaid ?? (paymentMethod == PaymentMethod.credit ? 0 : totalAmount),
@@ -405,6 +412,10 @@ class Sale {
       referrerId: data['referrerId'],
       referrerName: data['referrerName'],
       referrerIncentive: (data['referrerIncentive'] as num?)?.toDouble(),
+      history: [
+        for (final h in (data['history'] as List?) ?? const [])
+          if (h is Map) SaleHistoryEntry.fromMap(Map<String, dynamic>.from(h)),
+      ]..sort((a, b) => a.at.compareTo(b.at)),
     );
   }
 
@@ -450,6 +461,7 @@ class Sale {
       referrerId: referrerId ?? this.referrerId,
       referrerName: referrerName ?? this.referrerName,
       referrerIncentive: referrerIncentive ?? this.referrerIncentive,
+      history: history,
     );
   }
 }

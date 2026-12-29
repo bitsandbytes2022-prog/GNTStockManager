@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 
+import '../models/sale_history.dart';
 import '../models/sale_model.dart';
 import '../utils/quantity.dart';
 import '../utils/sale_split.dart';
@@ -313,12 +314,26 @@ class SalesService {
     final newTotalAmount = sale.totalAmount - refundAmount;
 
     final saleRef = _firestore.collection(_salesCollection).doc(saleId);
+    final returnLines = <String>[
+      for (final item in sale.items)
+        if ((returnQuantities[item.productId] ?? 0) > 0)
+          'Returned ${historyItemName(item)} × '
+              '${formatQty(returnQuantities[item.productId]!)}',
+      if (reason != null && reason.trim().isNotEmpty) 'Reason: ${reason.trim()}',
+    ];
     batch.update(saleRef, {
       'items': updatedItems.map((item) => item.toMap()).toList(),
       'totalAmount': newTotalAmount,
       'returnedAmount': FieldValue.increment(refundAmount),
       'hasReturns': true,
       'lastReturnedAt': FieldValue.serverTimestamp(),
+      'history': FieldValue.arrayUnion([
+        SaleHistoryEntry.now(
+            'return',
+            'Return · refund ${historyMoney(refundAmount)} · total '
+                '${historyMoney(sale.totalAmount)} → ${historyMoney(newTotalAmount)}',
+            returnLines),
+      ]),
     });
 
     // Update global revenue counter
@@ -629,7 +644,13 @@ class SalesService {
 
       // Update the sale document
       final saleRef = _firestore.collection('sales').doc(newSale.id);
-      batch.update(saleRef, newSale.toFirestore());
+      final changes = describeSaleChanges(oldSale, newSale);
+      batch.update(saleRef, {
+        ...newSale.toFirestore(),
+        if (changes.isNotEmpty)
+          'history': FieldValue.arrayUnion(
+              [SaleHistoryEntry.now('edit', 'Edited', changes)]),
+      });
 
       // Commit all changes
       await batch.commit();
@@ -709,7 +730,23 @@ class SalesService {
     final batch = _firestore.batch();
     batch.update(
       _firestore.collection(_salesCollection).doc(survivor.id),
-      mergedSale.toFirestore(),
+      {
+        ...mergedSale.toFirestore(),
+        'history': FieldValue.arrayUnion([
+          SaleHistoryEntry.now(
+              'merge',
+              'Merged in ${others.map((o) => '#${o.invoiceNumber}').join(', ')}'
+                  ' · total ${historyMoney(survivor.totalAmount)} → '
+                  '${historyMoney(mergedSale.totalAmount)}',
+              [
+                for (final o in others)
+                  'Bill #${o.invoiceNumber} '
+                      '(${DateFormat('d MMM yyyy').format(o.createdAt)}): '
+                      '${o.items.length} item${o.items.length == 1 ? '' : 's'}, '
+                      '${historyMoney(o.totalAmount)}',
+              ]),
+        ]),
+      },
     );
     for (final other in others) {
       batch.delete(_firestore.collection(_salesCollection).doc(other.id));
@@ -752,6 +789,13 @@ class SalesService {
     await saleRef.update({
       'amountPaid': FieldValue.increment(amount),
       'payments': FieldValue.arrayUnion([payment.toMap()]),
+      'history': FieldValue.arrayUnion([
+        SaleHistoryEntry.now('payment', 'Payment ${historyMoney(amount)}', [
+          'Due ${historyMoney(sale.amountDue)} → '
+              '${historyMoney((sale.amountDue - amount).clamp(0, double.infinity))}',
+          if (note != null && note.trim().isNotEmpty) 'Note: ${note.trim()}',
+        ]),
+      ]),
     });
 
     // Clear cache to force refresh
@@ -845,13 +889,30 @@ class SalesService {
     );
 
     final batch = _firestore.batch();
+    final movedLines = [
+      for (final i in split.moved)
+        'Moved ${historyItemName(i)} × ${formatQty(i.quantity)}',
+    ];
     batch.update(saleRef, {
       'items': [for (final i in split.keep) i.toMap()],
       'totalAmount': keptTotal,
       if (paidInFull) 'amountPaid': keptTotal,
       'discountAmount': split.keptDiscount,
+      'history': FieldValue.arrayUnion([
+        SaleHistoryEntry.now(
+            'split',
+            'Split · ${historyMoney(movedTotal)} moved to bill #$invoiceNumber '
+                '· total ${historyMoney(sale.totalAmount)} → ${historyMoney(keptTotal)}',
+            movedLines),
+      ]),
     });
-    batch.set(newRef, newSale.toFirestore());
+    batch.set(newRef, {
+      ...newSale.toFirestore(),
+      'history': [
+        SaleHistoryEntry.now('split',
+            'Split from bill #${sale.invoiceNumber}', movedLines),
+      ],
+    });
     if (!sale.isMock) {
       batch.set(
         _firestore.collection(_statsCollection).doc('revenue'),

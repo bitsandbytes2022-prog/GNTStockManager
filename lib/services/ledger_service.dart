@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../models/sale_history.dart';
 import '../models/party_model.dart';
 import '../models/sale_model.dart';
 import 'firebase_service.dart';
@@ -420,6 +421,13 @@ class LedgerService {
         batch.update(_firestore.collection(_salesCollection).doc(sale.id), {
           'amountPaid': FieldValue.increment(applied),
           'payments': FieldValue.arrayUnion([payment]),
+          'history': FieldValue.arrayUnion([
+            SaleHistoryEntry.now(
+                'payment', 'Payment ${historyMoney(applied)} (ledger)', [
+              'Due ${historyMoney(sale.amountDue)} → '
+                  '${historyMoney((sale.amountDue - applied).clamp(0, double.infinity))}',
+            ]),
+          ]),
         });
         remaining -= applied;
       }
@@ -453,6 +461,10 @@ class LedgerService {
       batch.update(saleRef, {
         'amountPaid': FieldValue.increment(-allocation.amount),
         'payments': FieldValue.arrayRemove([allocation.payment]),
+        'history': FieldValue.arrayUnion([
+          SaleHistoryEntry.now('payment_removed',
+              'Payment ${historyMoney(allocation.amount)} removed (ledger entry deleted)'),
+        ]),
       });
     }
     for (final item in entry.items) {

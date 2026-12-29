@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../models/sale_history.dart';
 import '../models/referrer_model.dart';
 import '../models/sale_model.dart';
 
@@ -153,7 +154,18 @@ class ReferrerService {
   /// Credit bills can carry one too, whether or not they're paid yet.
   Future<void> setIncentive(Sale sale, double amount) async {
     final ref = _firestore.collection(_salesCollection).doc(sale.id);
-    await ref.update({'referrerIncentive': amount > 0 ? amount : null});
+    final before = sale.referrerIncentive ?? 0;
+    await ref.update({
+      'referrerIncentive': amount > 0 ? amount : null,
+      if ((before - amount).abs() > 0.005)
+        'history': FieldValue.arrayUnion([
+          SaleHistoryEntry.now('edit', 'Incentive changed', [
+            'Incentive${sale.referrerName == null ? '' : ' (${sale.referrerName})'}: '
+                '${before > 0 ? historyMoney(before) : '—'} → '
+                '${amount > 0 ? historyMoney(amount) : '—'}',
+          ]),
+        ]),
+    });
   }
 
   /// Deletes a referrer only when no sale is tagged with them, so their

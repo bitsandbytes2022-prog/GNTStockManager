@@ -3418,6 +3418,8 @@ class _SaleCardState extends State<_SaleCard> {
                       if (widget.onReminderList)
                         _tag(Icons.notifications_active_outlined, 'REMIND',
                             const Color(0xFFD97706)),
+                      if (sale.history.any((h) => h.type == 'edit'))
+                        _tag(Icons.history, 'EDITED', AppColors.blue),
                     ],
                   ),
                 ],
@@ -3598,6 +3600,89 @@ class _SaleDetailsDialog extends StatefulWidget {
 
 class _SaleDetailsDialogState extends State<_SaleDetailsDialog> {
   bool _showProfitDetails = false;
+
+  /// Changes made since the bill was saved, newest first, folded away
+  /// until opened.
+  Widget _buildHistory(Sale sale) {
+    IconData iconOf(String type) => switch (type) {
+          'payment' => Icons.payments_outlined,
+          'payment_removed' => Icons.money_off,
+          'return' => Icons.keyboard_return,
+          'split' => Icons.call_split_rounded,
+          'merge' => Icons.merge_type,
+          _ => Icons.edit_outlined,
+        };
+    Color colorOf(String type) => switch (type) {
+          'payment' => AppColors.green,
+          'payment_removed' || 'return' => AppColors.stockOut,
+          'split' || 'merge' => const Color(0xFF7C4DFF),
+          _ => AppColors.blue,
+        };
+    final entries = sale.history.reversed.toList();
+    final df = DateFormat('d MMM yyyy, h:mm a');
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.grey.shade300),
+      ),
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          dense: true,
+          tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+          childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+          leading: const Icon(Icons.history, size: 20),
+          title: Text(
+            'HISTORY · ${entries.length} change${entries.length == 1 ? '' : 's'}',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+              color: Colors.grey.shade700,
+            ),
+          ),
+          subtitle: Text(
+            'Last: ${entries.first.summary} · ${df.format(entries.first.at)}',
+            style: const TextStyle(fontSize: 11),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          children: [
+            for (final e in entries)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(iconOf(e.type), size: 16, color: colorOf(e.type)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(e.summary,
+                              style: const TextStyle(
+                                  fontSize: 13, fontWeight: FontWeight.w600)),
+                          Text(df.format(e.at),
+                              style: const TextStyle(
+                                  fontSize: 11, color: AppColors.textMuted)),
+                          for (final c in e.changes)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Text('• $c',
+                                  style: const TextStyle(fontSize: 12)),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 
   /// Filters the item list — handy on long bills. Uses the same size-aware
   /// matching as product search ("elbow 1" finds the 1 inch elbow).
@@ -3909,6 +3994,7 @@ class _SaleDetailsDialogState extends State<_SaleDetailsDialog> {
                         ),
                       ),
                     ],
+                    if (sale.history.isNotEmpty) _buildHistory(sale),
                     if (sale.items.length >= _searchFromItems ||
                         widget.initialQuery.isNotEmpty) ...[
                       TextField(
