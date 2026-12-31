@@ -13,10 +13,12 @@ class CreditNoteService {
   final DocumentReference<Map<String, dynamic>> _doc =
       FirebaseFirestore.instance.collection('settings').doc('credit_notes');
 
-  Stream<List<CreditNoteScheme>>? _stream;
-
   /// Every scheme, live, newest bill first.
-  Stream<List<CreditNoteScheme>> watch() => _stream ??= _doc
+  ///
+  /// Each call is its own listener (Firestore shares the connection) and
+  /// starts with the current data, so a screen opened while another is
+  /// already listening still gets it at once.
+  Stream<List<CreditNoteScheme>> watch() => _doc
       .snapshots()
       .map((snap) {
         final items = (snap.data()?['items'] as Map?) ?? const {};
@@ -26,8 +28,7 @@ class CreditNoteService {
               CreditNoteScheme.fromMap(
                   e.key as String, Map<String, dynamic>.from(e.value as Map)),
         ]..sort((a, b) => b.billDate.compareTo(a.billDate));
-      })
-      .asBroadcastStream();
+      });
 
   String newId() => _doc.collection('_').doc().id;
 

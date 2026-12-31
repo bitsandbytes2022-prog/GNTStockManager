@@ -36,11 +36,17 @@ class CollapsingHeader extends StatefulWidget {
 class _CollapsingHeaderState extends State<CollapsingHeader>
     with SingleTickerProviderStateMixin {
   /// 0 = header fully shown, 1 = fully hidden.
-  late final AnimationController _hidden = AnimationController(
-    vsync: this,
-    duration: AppMotion.normal,
-  );
+  // Made up front: created lazily, a header that never scrolled (desktop)
+  // would first build it in dispose(), when the ticker can't look up its
+  // ancestors any more.
+  late final AnimationController _hidden;
   double _headerHeight = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _hidden = AnimationController(vsync: this, duration: AppMotion.normal);
+  }
 
   @override
   void dispose() {

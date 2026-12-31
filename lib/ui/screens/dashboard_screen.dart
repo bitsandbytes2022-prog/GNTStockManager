@@ -488,6 +488,9 @@ class _TabletNavigationRail extends StatelessWidget {
             selectedIndex: selectedIndex,
             onDestinationSelected: onItemSelected,
             labelType: NavigationRailLabelType.all,
+            // 11 sections don't fit a short window; scroll instead of
+            // cutting off the lower ones.
+            scrollable: true,
             indicatorColor: AppColors.blue,
             selectedIconTheme: const IconThemeData(color: Colors.white),
             unselectedIconTheme:

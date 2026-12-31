@@ -40,7 +40,7 @@ class RackTag extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      padding: const EdgeInsets.symmetric(horizontal: 5),
       decoration: BoxDecoration(
         color: const Color(0xFF0F766E).withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(4),
@@ -55,6 +55,7 @@ class RackTag extends StatelessWidget {
             rack,
             style: TextStyle(
               fontSize: fontSize,
+              height: 1.3,
               fontWeight: FontWeight.w700,
               color: const Color(0xFF0F766E),
             ),

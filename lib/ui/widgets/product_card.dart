@@ -145,56 +145,56 @@ class _ProductCardState extends State<ProductCard> {
                               overflow: TextOverflow.ellipsis,
                             ),
                             const SizedBox(height: 2),
-                            // Size, with the rack beside it (same line, so
-                            // the card keeps its height).
-                            Row(
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    product.size,
-                                    style: const TextStyle(
-                                      fontSize: 12,
-                                      color: AppColors.textMuted,
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                if ((product.rack ?? '').isNotEmpty) ...[
-                                  const SizedBox(width: 6),
-                                  GestureDetector(
-                                    onTap: widget.onSetRack,
-                                    child: RackTag(product.rack!),
-                                  ),
-                                ],
-                              ],
-                            ),
-                            if (product.subcategory != null &&
-                                product.subcategory!.isNotEmpty) ...[
-                              const SizedBox(height: 2),
-                              Row(
+                            // Size, rack and subcategory share one line so
+                            // the card's info area keeps its height.
+                            SizedBox(
+                              height: 16,
+                              child: Row(
                                 children: [
-                                  const Icon(
-                                    Icons.account_tree_outlined,
-                                    size: 11,
-                                    color: AppColors.textMuted,
-                                  ),
-                                  const SizedBox(width: 2),
                                   Flexible(
                                     child: Text(
-                                      product.subcategory!,
+                                      product.size,
                                       style: const TextStyle(
-                                        fontSize: 10,
+                                        fontSize: 12,
+                                        height: 1.3,
                                         color: AppColors.textMuted,
-                                        fontWeight: FontWeight.w500,
                                       ),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
+                                  if ((product.rack ?? '').isNotEmpty) ...[
+                                    const SizedBox(width: 6),
+                                    GestureDetector(
+                                      onTap: widget.onSetRack,
+                                      child: RackTag(product.rack!),
+                                    ),
+                                  ],
+                                  if (product.subcategory != null &&
+                                      product.subcategory!.isNotEmpty) ...[
+                                    const SizedBox(width: 6),
+                                    const Icon(
+                                      Icons.account_tree_outlined,
+                                      size: 11,
+                                      color: AppColors.textMuted,
+                                    ),
+                                    const SizedBox(width: 2),
+                                    Flexible(
+                                      child: Text(
+                                        product.subcategory!,
+                                        style: const TextStyle(
+                                          fontSize: 10,
+                                          color: AppColors.textMuted,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
                                 ],
                               ),
-                            ],
+                            ),
                           ],
                         ),
 

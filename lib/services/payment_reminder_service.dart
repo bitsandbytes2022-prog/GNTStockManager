@@ -41,10 +41,12 @@ class PaymentReminderService {
       .collection('settings')
       .doc('payment_reminders');
 
-  Stream<Map<String, PaymentReminder>>? _stream;
-
   /// Sale id → reminder, live.
-  Stream<Map<String, PaymentReminder>> watch() => _stream ??= _doc
+  ///
+  /// Each call is its own listener (Firestore shares the connection) and
+  /// starts with the current data, so a screen opened while another is
+  /// already listening still gets it at once.
+  Stream<Map<String, PaymentReminder>> watch() => _doc
       .snapshots()
       .map((snap) {
         final items = (snap.data()?['items'] as Map?) ?? const {};
@@ -54,8 +56,7 @@ class PaymentReminderService {
               e.key as String: PaymentReminder.fromMap(
                   e.key as String, Map<String, dynamic>.from(e.value as Map)),
         };
-      })
-      .asBroadcastStream();
+      });
 
   Future<void> add(String saleId, {String note = ''}) => _doc.set({
         'items': {
